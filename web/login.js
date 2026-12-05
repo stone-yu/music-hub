@@ -2,11 +2,11 @@
 
 const $ = (s) => document.querySelector(s)
 
-// 已登录则直接跳首页；未配密码则提示
+// 登录后恢复链接指向的菜单；未配密码则提示
 async function init() {
   try {
     const r = await fetch('/api/v1/auth/status').then((x) => x.json())
-    if (r.authenticated) { location.href = '/'; return }
+    if (r.authenticated) { location.href = '/' + location.hash; return }
     if (!r.passwordConfigured) {
       const h = $('#login-hint')
       h.hidden = false
@@ -23,6 +23,7 @@ $('#login-form').addEventListener('submit', async (e) => {
   const err = $('#login-err')
   err.hidden = true
   $('#login-btn').disabled = true
+  $('#login-button-label').textContent = '正在登录…'
   try {
     const resp = await fetch('/api/v1/auth/login', {
       method: 'POST',
@@ -31,11 +32,12 @@ $('#login-form').addEventListener('submit', async (e) => {
     })
     const data = await resp.json().catch(() => ({}))
     if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`)
-    location.href = '/'
+    location.href = '/' + location.hash
   } catch (e2) {
     err.hidden = false
     err.textContent = e2.message
     $('#login-btn').disabled = false
+    $('#login-button-label').textContent = '登录'
   }
 })
 

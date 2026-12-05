@@ -7,12 +7,12 @@
  * 元数据：MP3 用 node-id3；FLAC 用 flac-tagger。封面统一 sharp 缩放。
  */
 import fs from 'node:fs'
-import path from 'node:path'
+import { randomUUID } from 'node:crypto'
 import { pipeline } from 'node:stream/promises'
 import needle from 'needle'
 import sharp from 'sharp'
 import NodeID3 from 'node-id3'
-import { config } from '../config.js'
+import { config, resolveDataSubdirectory, resolveFileInDirectory } from '../config.js'
 import { logger } from '../logger.js'
 import type { MusicInfo } from '../adapters/common.js'
 import type { Quality } from '../source-engine/lx-env.js'
@@ -47,8 +47,24 @@ function guessFormat(url: string, contentType?: string): { ext: string; format: 
   return { ext: 'mp3', format: 'mp3' }
 }
 
+export class DownloadDirectoryError extends Error {
+  readonly statusCode = 409
+}
+
+export async function requireDownloadDirectory(create = false): Promise<string> {
+  const configured = config.download.dir
+  if (!configured) throw new DownloadDirectoryError('未配置下载目录，请先在设置中配置')
+  try {
+    const directory = await resolveDataSubdirectory(configured, { create })
+    if (!directory || configured !== config.download.dir) throw new Error('download directory changed')
+    return directory
+  } catch {
+    throw new DownloadDirectoryError('下载目录不可用或已更改，请检查设置')
+  }
+}
+
 function sanitizeFilename(name: string): string {
-  return name.replace(/[/\\:*?"<>|]/g, '_').replace(/\s+/g, ' ').trim().slice(0, 200)
+  return name.replace(/[/\\:*?"<>|\x00-\x1f\x7f]/g, '_').replace(/\s+/g, ' ').trim().slice(0, 200)
 }
 
 function renderName(template: string, meta: DownloadMeta): string {
@@ -70,7 +86,7 @@ export async function fetchCover(coverUrl: string, size: number): Promise<Buffer
   }
 }
 
-async function streamDownload(url: string, dest: string, onProgress?: DownloadProgress): Promise<{ contentType?: string }> {
+async function streamDownload(url: string, dest: string, onProgress?: DownloadProgress, signal?: AbortSignal): Promise<{ contentType?: string }> {
   const stream = needle.get(url, { response_timeout: 30_000, read_timeout: 60_000, follow_max: 5 })
   let total = 0
   let received = 0
@@ -88,7 +104,7 @@ async function streamDownload(url: string, dest: string, onProgress?: DownloadPr
     })
   }
 
-  await pipeline(stream, fs.createWriteStream(dest))
+  await pipeline(stream, fs.createWriteStream(dest, { flags: 'wx', mode: 0o644 }), { signal })
   return { contentType }
 }
 
@@ -133,48 +149,57 @@ export const downloader = {
     meta: DownloadMeta,
     musicInfo: MusicInfo,
     onProgress?: DownloadProgress,
+    lifecycle?: {
+      signal?: AbortSignal
+      onTagging?: () => void
+      onPublishing?: (tagWarnings: string[], tags: 'written' | 'failed' | 'skipped') => void
+    },
   ): Promise<DownloadOutcome> {
     void musicInfo
+    const signal = lifecycle?.signal
+    signal?.throwIfAborted()
     const warnings: string[] = []
-    const dir = config.download.dir
-    fs.mkdirSync(dir, { recursive: true })
-
-    const baseName = renderName(config.download.nameTemplate, meta) || `${meta.name} - ${meta.singer}`
-
-    // 先下到临时文件，拿到 content-type 再定扩展名
-    const tmpPath = path.join(dir, `.tmp-${Date.now()}-${Math.random().toString(36).slice(2)}`)
-    let contentType: string | undefined
+    const dir = await requireDownloadDirectory(true)
+    const baseName = renderName(config.download.nameTemplate, meta) || 'track'
+    const tmpPath = await resolveFileInDirectory(dir, `.download-${randomUUID()}.tmp`, { mustExist: false })
     try {
-      const r = await streamDownload(url, tmpPath, onProgress)
-      contentType = r.contentType
-    } catch (err) {
-      await fs.promises.rm(tmpPath, { force: true })
-      throw new Error(`下载失败: ${(err as Error).message}`)
+      // Tag the unique staging file before publishing it to the final name.
+      const { contentType } = await streamDownload(url, tmpPath, onProgress, signal)
+      signal?.throwIfAborted()
+      lifecycle?.onTagging?.()
+      const { ext, format } = guessFormat(url, contentType)
+      let cover: Buffer | null = null
+      if (config.download.embedCover && meta.coverUrl) {
+        cover = await fetchCover(meta.coverUrl, config.download.coverSize)
+        if (!cover) warnings.push('封面获取/处理失败')
+      }
+      const lyricMeta: DownloadMeta = { ...meta, lyric: config.download.embedLyric ? meta.lyric : null }
+      await resolveFileInDirectory(dir, tmpPath)
+      let tags: 'written' | 'failed' | 'skipped' = format === 'unknown' ? 'skipped' : 'written'
+      try {
+        if (format === 'mp3') embedMp3(tmpPath, lyricMeta, cover)
+        else if (format === 'flac') await embedFlac(tmpPath, lyricMeta, cover)
+        else warnings.push(`未知格式(${ext})，跳过标签嵌入`)
+      } catch (err) {
+        tags = 'failed'
+        warnings.push(`标签嵌入失败: ${(err as Error).message}`)
+        logger.warn({ err: (err as Error).message }, '[download] tag embed failed')
+      }
+      if (await requireDownloadDirectory() !== dir) throw new DownloadDirectoryError('下载目录已更改，请重试')
+      const finalPath = await resolveFileInDirectory(dir, `${baseName}.${ext}`, { mustExist: false })
+      await resolveFileInDirectory(dir, tmpPath)
+      const stat = await fs.promises.lstat(tmpPath)
+      if (!stat.isFile() || config.download.dir !== dir) throw new DownloadDirectoryError('下载目录已更改，请重试')
+      signal?.throwIfAborted()
+      lifecycle?.onPublishing?.(warnings, tags)
+      await fs.promises.rename(tmpPath, finalPath)
+      return { filePath: finalPath, fileSize: stat.size, format, warnings }
+    } finally {
+      // The directory may have changed during the download; never clean up through a link.
+      try {
+        await resolveFileInDirectory(dir, tmpPath)
+        await fs.promises.unlink(tmpPath)
+      } catch { /* missing or no longer safe */ }
     }
-
-    const { ext, format } = guessFormat(url, contentType)
-    const finalPath = path.join(dir, `${baseName}.${ext}`)
-    await fs.promises.rename(tmpPath, finalPath)
-
-    // 封面
-    let cover: Buffer | null = null
-    if (config.download.embedCover && meta.coverUrl) {
-      cover = await fetchCover(meta.coverUrl, config.download.coverSize)
-      if (!cover) warnings.push('封面获取/处理失败')
-    }
-    const lyricMeta: DownloadMeta = { ...meta, lyric: config.download.embedLyric ? meta.lyric : null }
-
-    // 标签
-    try {
-      if (format === 'mp3') embedMp3(finalPath, lyricMeta, cover)
-      else if (format === 'flac') await embedFlac(finalPath, lyricMeta, cover)
-      else warnings.push(`未知格式(${ext})，跳过标签嵌入`)
-    } catch (err) {
-      warnings.push(`标签嵌入失败: ${(err as Error).message}`)
-      logger.warn({ err: (err as Error).message, finalPath }, '[download] tag embed failed')
-    }
-
-    const stat = await fs.promises.stat(finalPath)
-    return { filePath: finalPath, fileSize: stat.size, format, warnings }
   },
 }

@@ -5,6 +5,7 @@ import path from 'node:path'
 import { config, ROOT_DIR } from './core/config.js'
 import { logger } from './core/logger.js'
 import { statusRoutes } from './routes/status.js'
+import { clientRoutes } from './routes/client.js'
 import { searchRoutes } from './routes/search.js'
 import { downloadRoutes } from './routes/download.js'
 import { sseRoutes } from './routes/sse.js'
@@ -14,11 +15,14 @@ import { settingsRoutes } from './routes/settings.js'
 import { healthRoutes } from './routes/health.js'
 import { navidromeRoutes } from './routes/navidrome.js'
 import { scrapeRoutes } from './routes/scrape.js'
+import { librarySettingsRoutes } from './routes/library-settings.js'
+import { localTrackRoutes } from './routes/local-track.js'
 import { playlistSquareRoutes } from './routes/playlist-square.js'
 import { previewRoutes } from './routes/preview.js'
 import { rankRoutes } from './routes/ranks.js'
 import { radioRoutes } from './routes/radio.js'
-import { authRoutes, registerAuthGuard } from './routes/auth.js'
+import { authRoutes, registerAuthGuard, isKeyCall, canViewApiRecords } from './routes/auth.js'
+import { registerApiConsole } from './routes/api-console.js'
 import { createRateLimiter } from './core/rate-limit.js'
 import { startSmokeScheduler } from './core/smoke/scheduler.js'
 import { sourceEngine } from './core/source-engine/index.js'
@@ -31,8 +35,8 @@ async function main(): Promise<void> {
 
   // 音源引擎 + 下载队列启动（引擎先起，队列依赖它取 URL）
   await sourceEngine.start()
+  wireEvents() // Subscribe before resumed downloads can finish.
   downloadQueue.init()
-  wireEvents() // 事件总线接线（供 SSE 广播）
 
   // 曲库缓存：从磁盘加载快照，有快照则后台异步刷新（不阻塞启动）
   library.init()
@@ -47,9 +51,11 @@ async function main(): Promise<void> {
 
   // 鉴权守卫必须在所有业务路由/静态资源之前装到根 app（全局生效）
   registerAuthGuard(app)
+  registerApiConsole(app, { isKeyCall, canViewRecords: canViewApiRecords })
   await app.register(authRoutes)
 
   await app.register(statusRoutes)
+  await app.register(clientRoutes)
   await app.register(searchRoutes)
   await app.register(downloadRoutes)
   await app.register(sseRoutes)
@@ -58,6 +64,8 @@ async function main(): Promise<void> {
   await app.register(settingsRoutes)
   await app.register(healthRoutes)
   await app.register(navidromeRoutes)
+  await app.register(librarySettingsRoutes)
+  await app.register(localTrackRoutes)
   await app.register(scrapeRoutes)
   await app.register(playlistSquareRoutes)
   await app.register(previewRoutes)

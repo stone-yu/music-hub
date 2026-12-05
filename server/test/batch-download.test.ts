@@ -73,7 +73,8 @@ test('failed chunk stops submission without automatic retry or losing later sele
   assert.match(result.error, /offline/)
 })
 
-function downloadUI(pickQuality: () => Promise<string | null>) {
+type DownloadChoice = { quality: string; scrapeTargetId?: string }
+function downloadUI(pickQuality: () => Promise<DownloadChoice | null>) {
   const views = new WeakMap()
   const calls: any[] = []
   const context = vm.createContext({
@@ -106,26 +107,28 @@ test('cancelling quality selection submits nothing and preserves selected songs'
 })
 
 test('repeated submit clicks cannot create duplicate batches while choosing quality', async () => {
-  let choose!: (quality: string) => void
-  const pending = new Promise<string>(resolve => { choose = resolve })
+  let choose!: (choice: DownloadChoice) => void
+  const pending = new Promise<DownloadChoice>(resolve => { choose = resolve })
   const ui = downloadUI(() => pending)
   const first = ui.download()
   await ui.download()
   assert.equal(ui.view.busy, true)
-  choose('flac')
+  choose({ quality: 'flac', scrapeTargetId: 'chinese' })
   await first
   assert.equal(ui.calls.length, 1)
+  assert.equal(ui.calls[0].scrapeTargetId, 'chinese')
+  assert.equal(ui.calls[0].quality, 'flac')
   assert.equal(ui.view.selection.selectedItems().length, 0)
   assert.equal(ui.view.busy, false)
 })
 
 test('replaced list cannot submit an old selection after quality selection resolves', async () => {
-  let choose!: (quality: string) => void
-  const pending = new Promise<string>(resolve => { choose = resolve })
+  let choose!: (choice: DownloadChoice) => void
+  const pending = new Promise<DownloadChoice>(resolve => { choose = resolve })
   const ui = downloadUI(() => pending)
   const task = ui.download()
   ui.views.set(ui.container, {})
-  choose('flac')
+  choose({ quality: 'flac', scrapeTargetId: 'chinese' })
   await task
   assert.equal(ui.calls.length, 0)
 })

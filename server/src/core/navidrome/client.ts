@@ -8,7 +8,7 @@
  * getAllSongs 走 artist→album→song 三级遍历（非 search3），大库较慢但全量。
  */
 import crypto from 'node:crypto'
-import path from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import needle from 'needle'
 import { config } from '../config.js'
 import { logger } from '../logger.js'
@@ -22,6 +22,8 @@ export interface NavidromeSong {
   coverArt?: string
   duration?: number
   suffix?: string
+  genre?: string
+  played?: string
   playCount?: number
   created?: string  // ISO 时间戳，加入曲库时间（首页「新歌推荐」用）
 }
@@ -29,22 +31,62 @@ export interface NavidromeSong {
 const CLIENT_NAME = 'navidrome-ai-playlist'
 const API_VERSION = '1.16.1'
 
-class NavidromeClient {
-  private baseUrl: string
-  private user: string
-  private password: string
+export type NavidromeConnection = Pick<typeof config.navidrome, 'url' | 'user' | 'password'>
+export type NavidromeSongDetail = NavidromeSong & { path?: string }
 
-  constructor() {
-    this.baseUrl = config.navidrome.url.replace(/\/+$/, '')
-    this.user = config.navidrome.user
-    this.password = config.navidrome.password
+/** Allow LAN/Docker hosts and reverse proxy prefixes, not credentials or query strings in the URL. */
+export function normalizeNavidromeUrl(value: string): string | null {
+  const trimmed = value.trim()
+  if (!/^https?:\/\/[^/]/i.test(trimmed) || /[\u0000-\u0020\u007f\s\\?#]/u.test(trimmed) || trimmed.split('/')[2]?.includes('@')) return null
+  try {
+    const url = new URL(trimmed)
+    if (url.username || url.password) return null
+    return url.href.replace(/\/+$/, '')
+  } catch {
+    return null
+  }
+}
+
+function toSong(s: any): NavidromeSong {
+  return {
+    id: String(s.id ?? ''),
+    title: s.title ?? '',
+    artist: s.artist ?? '',
+    album: s.album ?? '',
+    coverArt: String(s.coverArt ?? '') || undefined,
+    duration: typeof s.duration === 'number' ? s.duration : undefined,
+    suffix: typeof s.suffix === 'string' ? s.suffix : undefined,
+    playCount: typeof s.playCount === 'number' ? s.playCount : undefined,
+    genre: typeof s.genre === 'string' ? s.genre : undefined,
+    played: typeof s.played === 'string' ? s.played : undefined,
+    created: typeof s.created === 'string' ? s.created : undefined,
+  }
+}
+
+export class NavidromeClient {
+  private readonly baseUrl: string
+  private readonly user: string
+  private readonly password: string
+  readonly librarySourceKey: string
+
+  constructor(connection: NavidromeConnection, private readonly request: typeof needle = needle) {
+    this.baseUrl = normalizeNavidromeUrl(connection.url) ?? ''
+    this.user = connection.user
+    this.password = connection.password
+    // Cache identity is server + account; never put password-derived data on disk.
+    this.librarySourceKey = crypto.createHash('sha256').update(JSON.stringify([this.baseUrl, this.user])).digest('hex')
+  }
+
+  get configured(): boolean {
+    return !!(this.baseUrl && this.user)
+  }
+
+  matches(connection: NavidromeConnection): boolean {
+    return this.baseUrl === (normalizeNavidromeUrl(connection.url) ?? '') && this.user === connection.user && this.password === connection.password
   }
 
   private makeParams(extra: Record<string, string | string[]> = {}): Record<string, string | string[]> {
-    const salt = Array.from(crypto.randomBytes(4))
-      .map((b) => (b % 36).toString(36))
-      .join('')
-      .padEnd(8, '0')
+    const salt = crypto.randomBytes(4).toString('hex')
     const token = crypto.createHash('md5').update(this.password + salt, 'utf8').digest('hex')
     return {
       u: this.user,
@@ -59,20 +101,22 @@ class NavidromeClient {
 
   /** GET 通用请求，返回 subsonic-response（status=ok），失败返回 null */
   private async get(endpoint: string, extra?: Record<string, string | string[]>, timeout = 30_000): Promise<any | null> {
+    if (!this.configured) return null
     const url = `${this.baseUrl}/rest/${endpoint}`
     try {
-      const resp = await needle('get', url, this.makeParams(extra), {
+      const resp = await this.request('get', url, this.makeParams(extra), {
+        open_timeout: timeout,
         response_timeout: timeout,
-        follow_max: 3,
-        rejectUnauthorized: false,
+        read_timeout: timeout,
+        follow_max: 0,
       })
-      const data = resp.body
-      const response = data?.['subsonic-response']
-      if (response?.status === 'ok') return response
-      logger.warn({ endpoint, error: response?.error }, '[navidrome] API error')
+      const response = resp.body?.['subsonic-response']
+      if (resp.statusCode === 200 && response?.status === 'ok') return response
+      // Upstream errors or exceptions can contain request URLs or reflected credentials.
+      logger.warn({ endpoint, statusCode: resp.statusCode }, '[navidrome] API error')
       return null
-    } catch (err) {
-      logger.warn({ endpoint, err: (err as Error).message }, '[navidrome] request failed')
+    } catch {
+      logger.warn({ endpoint }, '[navidrome] request failed')
       return null
     }
   }
@@ -87,15 +131,15 @@ class NavidromeClient {
     return r !== null
   }
 
-  async getScanStatus(): Promise<{ scanning: boolean; count?: number; lastScan?: number }> {
-    const r = await this.get('getScanStatus')
-    if (!r) return { scanning: false }
-    return r.scanStatus ?? { scanning: false }
+  async getScanStatus(timeout = 30_000): Promise<{ scanning: boolean; count?: number; lastScan?: number }> {
+    const r = await this.get('getScanStatus', undefined, timeout)
+    if (typeof r?.scanStatus?.scanning !== 'boolean') throw new Error('Navidrome 扫描状态不可用')
+    return r.scanStatus
   }
 
   async getArtists(): Promise<any[]> {
     const r = await this.get('getArtists')
-    if (!r) return []
+    if (!r) throw new Error('Navidrome artist list unavailable')
     const artists: any[] = []
     for (const index of r.artists?.index ?? []) {
       for (const artist of index.artist ?? []) artists.push(artist)
@@ -111,8 +155,16 @@ class NavidromeClient {
     return this.get('getAlbum', { id: albumId })
   }
 
+  /** Retrieve the path only for server-side operations on a known song ID. */
+  async getSong(songId: string): Promise<NavidromeSongDetail | null> {
+    const r = await this.get('getSong', { id: songId })
+    const s = r?.song
+    if (!s || String(s.id ?? '') !== songId) return null
+    return { ...toSong(s), path: typeof s.path === 'string' ? s.path : undefined }
+  }
+
   /** 全量歌曲：artist→album→song 三级遍历 */
-  async getAllSongs(onProgress?: (progress: LibraryProgress) => void): Promise<NavidromeSong[]> {
+  async getAllSongs(onProgress?: (progress: LibraryProgress) => void, signal?: AbortSignal): Promise<NavidromeSong[]> {
     let logged = -1
     const songs = await readLibrarySongs(this, (progress) => {
       onProgress?.(progress)
@@ -120,7 +172,7 @@ class NavidromeClient {
         logged = progress.processedArtists
         logger.info({ done: progress.processedArtists, total: progress.totalArtists, songs: progress.songsRead }, '[navidrome] progress')
       }
-    })
+    }, signal)
     logger.info({ count: songs.length }, '[navidrome] all songs fetched')
     return songs
   }
@@ -128,17 +180,7 @@ class NavidromeClient {
   async search3(query: string, count = 50): Promise<NavidromeSong[]> {
     const r = await this.get('search3', { query, songCount: String(count) })
     if (!r) return []
-    return (r.searchResult3?.song ?? []).map((s: any) => ({
-      id: String(s.id ?? ''),
-      title: s.title ?? '',
-      artist: s.artist ?? '',
-      album: s.album ?? '',
-      coverArt: String(s.coverArt ?? '') || undefined,
-      duration: typeof s.duration === 'number' ? s.duration : undefined,
-      suffix: typeof s.suffix === 'string' ? s.suffix : undefined,
-      playCount: typeof s.playCount === 'number' ? s.playCount : undefined,
-      created: typeof s.created === 'string' ? s.created : undefined,
-    }))
+    return (r.searchResult3?.song ?? []).map(toSong)
   }
 
   async getPlaylists(): Promise<any[]> {
@@ -205,36 +247,38 @@ class NavidromeClient {
   async updatePlaylist(playlistId: string, opts: { songIds?: string[]; name?: string; comment?: string }): Promise<boolean> {
     const { songIds = [], name, comment } = opts
     if (!songIds.length && !name && !comment) return true
+    if (!this.configured) return false
     const params = new URLSearchParams(this.makeParams({ playlistId }) as Record<string, string>)
     songIds.forEach((id) => params.append('songIdToAdd', id))
     if (name) params.set('name', name)
     if (comment !== undefined) params.set('comment', comment)
     const url = `${this.baseUrl}/rest/updatePlaylist?${params.toString()}`
     try {
-      const r = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0' } })
+      const r = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0' }, redirect: 'error', signal: AbortSignal.timeout(30_000) })
       const data = (await r.json().catch(() => null)) as any
-      if (data?.['subsonic-response']?.status === 'ok') return true
-      logger.warn({ error: data?.['subsonic-response']?.error }, '[navidrome] updatePlaylist API error')
+      if (r.ok && data?.['subsonic-response']?.status === 'ok') return true
+      logger.warn({ statusCode: r.status }, '[navidrome] updatePlaylist API error')
       return false
-    } catch (err) {
-      logger.warn({ err: (err as Error).message }, '[navidrome] updatePlaylist failed')
+    } catch {
+      logger.warn('[navidrome] updatePlaylist failed')
       return false
     }
   }
 
   /** 从歌单移除单曲（Subsonic updatePlaylist 的 songIndexToRemove，按 0-based 索引） */
   async removePlaylistSong(playlistId: string, index: number): Promise<boolean> {
+    if (!this.configured) return false
     const params = new URLSearchParams(this.makeParams({ playlistId }) as Record<string, string>)
     params.append('songIndexToRemove', String(index))
     const url = `${this.baseUrl}/rest/updatePlaylist?${params.toString()}`
     try {
-      const r = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0' } })
+      const r = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0' }, redirect: 'error', signal: AbortSignal.timeout(30_000) })
       const data = (await r.json().catch(() => null)) as any
-      if (data?.['subsonic-response']?.status === 'ok') return true
-      logger.warn({ error: data?.['subsonic-response']?.error }, '[navidrome] removePlaylistSong API error')
+      if (r.ok && data?.['subsonic-response']?.status === 'ok') return true
+      logger.warn({ statusCode: r.status }, '[navidrome] removePlaylistSong API error')
       return false
-    } catch (err) {
-      logger.warn({ err: (err as Error).message }, '[navidrome] removePlaylistSong failed')
+    } catch {
+      logger.warn('[navidrome] removePlaylistSong failed')
       return false
     }
   }
@@ -246,6 +290,7 @@ class NavidromeClient {
    * 返回 playlistId。
    */
   async createPlaylist(name: string, songIds: string[] = [], coverData?: Buffer, desc?: string): Promise<string | null> {
+    if (!this.configured) return null
     const url = `${this.baseUrl}/rest/createPlaylist`
     const params = this.makeParams({ name })
     let playlistId: string | null = null
@@ -255,19 +300,20 @@ class NavidromeClient {
         const qs = new URLSearchParams(
           Object.fromEntries(Object.entries(params).map(([k, v]) => [k, Array.isArray(v) ? v.join(',') : String(v)])),
         ).toString()
-        const resp = await needle(
+        const resp = await this.request(
           'post',
           `${url}?${qs}`,
           { coverArt: { file: 'cover.jpg', content_type: 'image/jpeg', buffer: coverData } },
           {
             multipart: true,
             response_timeout: 30_000,
-            rejectUnauthorized: false,
+            read_timeout: 30_000,
+            follow_max: 0,
           },
         )
         const response = resp.body?.['subsonic-response']
-        if (response?.status !== 'ok') {
-          logger.warn({ error: response?.error }, '[navidrome] createPlaylist with cover failed')
+        if (resp.statusCode !== 200 || response?.status !== 'ok') {
+          logger.warn({ statusCode: resp.statusCode }, '[navidrome] createPlaylist with cover failed')
           return null
         }
         playlistId = response.playlist?.id ? String(response.playlist.id) : null
@@ -276,8 +322,8 @@ class NavidromeClient {
         if (!r) return null
         playlistId = r.playlist?.id ? String(r.playlist.id) : null
       }
-    } catch (err) {
-      logger.warn({ err: (err as Error).message }, '[navidrome] createPlaylist failed')
+    } catch {
+      logger.warn('[navidrome] createPlaylist failed')
       return null
     }
     // 加歌 + 设描述（comment），走 fetch 版 updatePlaylist（needle 对 updatePlaylist 会挂起）
@@ -286,15 +332,16 @@ class NavidromeClient {
   }
 
   async getCoverArt(coverId: string, size = 300): Promise<Buffer | null> {
+    if (!this.configured) return null
     const url = `${this.baseUrl}/rest/getCoverArt`
     try {
-      const resp = await needle('get', url, this.makeParams({ id: coverId, size: String(size) }), {
+      const resp = await this.request('get', url, this.makeParams({ id: coverId, size: String(size) }), {
         response_timeout: 15_000,
-        follow_max: 3,
-        rejectUnauthorized: false,
+        read_timeout: 15_000,
+        follow_max: 0,
       })
       const buf = resp.body as Buffer
-      if (Buffer.isBuffer(buf) && buf.length > 100) return buf
+      if (resp.statusCode === 200 && Buffer.isBuffer(buf) && buf.length > 100) return buf
       return null
     } catch {
       return null
@@ -315,18 +362,34 @@ class NavidromeClient {
   }
 
   /** 供 Phase 2 刮削用：触发扫描并轮询直到完成或超时 */
-  async startScanAndWait(maxWaitMs = 120_000, pollIntervalMs = 3_000): Promise<void> {
-    await this.startScan()
+  async startScanAndWait(maxWaitMs = 120_000, pollIntervalMs = 3_000, signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted()
+    if (!this.configured) throw new Error('未配置 Navidrome，无法扫描')
+    if (!await this.startScan()) throw new Error('Navidrome 未能启动扫描')
+    await this.waitForScan(maxWaitMs, pollIntervalMs, signal)
+  }
+
+  /** Verify completion only after a successful startScan response. */
+  async waitForScan(maxWaitMs = 120_000, pollIntervalMs = 3_000, signal?: AbortSignal): Promise<void> {
     const deadline = Date.now() + maxWaitMs
-    while (Date.now() < deadline) {
-      const { scanning } = await this.getScanStatus()
-      if (!scanning) break
-      await new Promise((r) => setTimeout(r, pollIntervalMs))
+    for (let remaining = deadline - Date.now(); remaining > 0; remaining = deadline - Date.now()) {
+      signal?.throwIfAborted()
+      const { scanning } = await this.getScanStatus(Math.min(remaining, 30_000))
+      signal?.throwIfAborted()
+      if (!scanning && Date.now() <= deadline) return
+      const pause = Math.min(pollIntervalMs, deadline - Date.now())
+      if (pause > 0) await delay(pause, undefined, { signal })
     }
+    throw new Error('等待 Navidrome 扫描完成超时')
   }
 }
 
-export const navidromeClient = new NavidromeClient()
+// The live binding gives each new operation the current connection. Long-running
+// operations should capture one instance before their first await.
+export let navidromeClient = new NavidromeClient(config.navidrome)
 
-// 保留 path import 供未来扩展（如本地文件路径处理），当前未直接使用
-void path
+export function activateNavidromeConnection(connection: NavidromeConnection): boolean {
+  if (navidromeClient.matches(connection)) return false
+  navidromeClient = new NavidromeClient(connection)
+  return true
+}

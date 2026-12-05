@@ -10,19 +10,21 @@ function player(fetchJSON = async (..._args: any[]): Promise<any> => ({})) {
   function element() {
     const classes = new Set<string>()
     const handlers: Record<string, Function> = {}
+    const attributes = new Map<string, string>()
     return {
       hidden: true, dataset: {}, style: {}, innerHTML: '', textContent: '', src: '', paused: true, videoWidth: 0,
       classList: { add: (x: string) => classes.add(x), remove: (...xs: string[]) => xs.forEach(x => classes.delete(x)), contains: (x: string) => classes.has(x), toggle: (x: string, on: boolean) => on ? classes.add(x) : classes.delete(x) },
       addEventListener: (event: string, cb: Function) => { handlers[event] = cb },
       emit(event: string) { handlers[event]?.() },
       querySelectorAll: () => [], querySelector: () => null,
-      getAttribute(name: string) { return name === 'src' ? this.src : null },
-      removeAttribute(name: string) { if (name === 'src') this.src = '' },
+      setAttribute(name: string, value: string) { if (name === 'src') this.src = value; else attributes.set(name, value) },
+      getAttribute(name: string) { return name === 'src' ? this.src : attributes.get(name) ?? null },
+      removeAttribute(name: string) { if (name === 'src') this.src = ''; else attributes.delete(name) },
       play() { this.paused = false; return Promise.resolve() }, pause() { this.paused = true }, load() {},
     }
   }
   const $ = (id: string) => { if (!nodes.has(id)) nodes.set(id, element()); return nodes.get(id) }
-  const context = vm.createContext({ $, fetchJSON, document: { querySelector: (s: string) => s === '#global-audio' ? $(s) : null, querySelectorAll: () => [], body: $('body') }, window: { innerWidth: 1200 }, toast() {}, coverHtml: () => '', escapeHtml: (s: string) => s, confirm: () => true })
+  const context = vm.createContext({ $, fetchJSON, document: { querySelector: (s: string) => s === '#global-audio' ? $(s) : null, querySelectorAll: () => [], body: $('body') }, window: { innerWidth: 1200 }, toast() {}, coverHtml: () => '', fallbackArt: () => '', escapeHtml: (s: string) => s, confirm: () => true })
   vm.runInContext(playerSource, context)
   return { $, run: (s: string) => vm.runInContext(s, context) }
 }

@@ -14,15 +14,21 @@ interface LibrarySource {
 }
 
 /** Report completed artist traversals, not an estimated song total. */
-export async function readLibrarySongs(source: LibrarySource, report: (progress: LibraryProgress) => void = () => {}): Promise<NavidromeSong[]> {
+export async function readLibrarySongs(source: LibrarySource, report: (progress: LibraryProgress) => void = () => {}, signal?: AbortSignal): Promise<NavidromeSong[]> {
+  signal?.throwIfAborted()
   report({ phase: 'artists', processedArtists: 0, totalArtists: 0, songsRead: 0 })
   const artists = await source.getArtists()
+  signal?.throwIfAborted()
   const songs: NavidromeSong[] = []
   report({ phase: 'songs', processedArtists: 0, totalArtists: artists.length, songsRead: 0 })
   for (let i = 0; i < artists.length; i++) {
+    signal?.throwIfAborted()
     const artistData = await source.getArtist(artists[i].id)
+    signal?.throwIfAborted()
     for (const album of artistData?.artist?.album ?? []) {
+      signal?.throwIfAborted()
       const albumData = await source.getAlbum(album.id)
+      signal?.throwIfAborted()
       for (const s of albumData?.album?.song ?? []) {
         songs.push({
           id: String(s.id ?? ''),
@@ -33,6 +39,8 @@ export async function readLibrarySongs(source: LibrarySource, report: (progress:
           duration: typeof s.duration === 'number' ? s.duration : undefined,
           suffix: typeof s.suffix === 'string' ? s.suffix : undefined,
           playCount: typeof s.playCount === 'number' ? s.playCount : undefined,
+          genre: typeof s.genre === 'string' ? s.genre : undefined,
+          played: typeof s.played === 'string' ? s.played : undefined,
           created: typeof s.created === 'string' ? s.created : undefined,
         })
       }

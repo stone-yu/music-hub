@@ -25,7 +25,9 @@ import {
 const PUBLIC_PATHS = new Set<string>([
   '/login.html',
   '/login.js',
-  '/style.css', // 登录页复用主样式表
+  '/login.css',
+  '/island-icon.png',
+  '/style.css', // 兼容缓存中的旧登录页
   '/api/v1/auth/login',
   '/api/v1/auth/status',
   '/favicon.ico',
@@ -47,6 +49,21 @@ function isAuthed(req: FastifyRequest): boolean {
   return validateSession(getToken(req)) || verifyApiKey(getApiKey(req))
 }
 
+const keyCalls = new WeakSet<FastifyRequest>()
+export const isKeyCall = (req: FastifyRequest): boolean => keyCalls.has(req)
+
+/** Client endpoints verify the supplied key even with a valid cookie or auth disabled. */
+export function requireApiKey(req: FastifyRequest, reply: FastifyReply): boolean {
+  reply.header('Cache-Control', 'no-store')
+  if (!keyCalls.has(req) && !verifyApiKey(getApiKey(req))) {
+    reply.code(401).send({ code: 'invalid_appkey', error: '请提供有效的 APPKEY' })
+    return false
+  }
+  keyCalls.add(req)
+  return true
+}
+export const canViewApiRecords = (req: FastifyRequest): boolean => !config.auth.enabled || validateSession(getToken(req))
+
 /**
  * 在根 app 上安装全局鉴权守卫（须在注册业务路由/静态资源前调用）。
  * 参数用 any：主 app 通过 loggerInstance 定制了 logger 泛型，与默认
@@ -55,10 +72,14 @@ function isAuthed(req: FastifyRequest): boolean {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function registerAuthGuard(app: any): void {
   app.addHook('onRequest', async (req: FastifyRequest, reply: FastifyReply) => {
-    if (!config.auth.enabled) return
     const url = (req.raw.url ?? '').split('?')[0]!
     if (PUBLIC_PATHS.has(url)) return
-    if (isAuthed(req)) return
+    if (config.auth.enabled && validateSession(getToken(req))) return
+    if (verifyApiKey(getApiKey(req))) {
+      keyCalls.add(req)
+      return
+    }
+    if (!config.auth.enabled) return
 
     if (url.startsWith('/api/')) {
       return reply.code(401).send({ error: '未授权，请先登录或提供有效 API Key' })

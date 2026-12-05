@@ -40,44 +40,47 @@ function progressUI() {
   const nodes = new Map<string, any>()
   const $ = (id: string) => {
     if (!nodes.has(id)) nodes.set(id, {
-      hidden: true, value: null, textContent: '', innerHTML: '', title: '',
+      textContent: '', innerHTML: '', title: '',
       classList: { contains: () => true },
-      removeAttribute(name: string) { this[name] = null },
       append(text: string) { this.textContent += text },
     })
     return nodes.get(id)
   }
   let homeLoads = 0
   const responses: any[] = []
-  const code = readFileSync(new URL('../../web/app.js', import.meta.url), 'utf8')
-    .split('// ---------- 顶部条：曲库状态 + 个人中心 ----------')[1].split('function refreshLibraryTop()')[0]
-  const context = vm.createContext({ $, document: { createTextNode: (s: string) => s }, fetchJSON: async () => responses.shift(), loadHome: () => { homeLoads++ } })
-  vm.runInContext(code, context)
+  const source = readFileSync(new URL('../../web/app.js', import.meta.url), 'utf8')
+  const code = source.split('// ---------- 顶部条：曲库状态 + 个人中心 ----------')[1].split('function refreshLibraryTop()')[0]
+  const headings = source.slice(source.indexOf('const sectionHeadings'), source.indexOf('const searchPanes'))
+    + source.slice(source.indexOf('function renderSectionHeading'), source.indexOf('function updateTopSearch'))
+  const context = vm.createContext({ $, currentSection: 'home', document: { createTextNode: (s: string) => s }, fetchJSON: async () => responses.shift(), loadHome: () => { homeLoads++ } })
+  vm.runInContext(code + headings, context)
   return { $, responses, run: (s: string) => vm.runInContext(s, context), homeLoads: () => homeLoads }
 }
 
-test('home and top show real progress and automatically refresh recommendations after sync', async () => {
+test('top shows real progress and automatically refreshes recommendations after sync', async () => {
   const ui = progressUI()
   ui.responses.push({ connected: true, libraryLoading: true, librarySize: 0, libraryProgress: { phase: 'songs', processedArtists: 140, totalArtists: 334, songsRead: 390 } })
   assert.equal(await ui.run('checkTopStatus()'), true)
-  assert.equal(ui.$('#home-library-sync').hidden, false)
-  assert.match(ui.$('#home-sync-text').textContent, /140\/334（41%）· 已读取 390 首/)
-  assert.ok(ui.$('#home-sync-progress').value > 41)
-  assert.match(ui.$('#status-indicator').textContent, /同步中/)
+  assert.match(ui.$('#status-indicator').textContent, /同步中.*140\/334（41%）· 已读取 390 首/)
   ui.responses.push({ connected: true, libraryLoading: false, librarySize: 900 })
   assert.equal(await ui.run('checkTopStatus()'), false)
-  assert.equal(ui.$('#home-library-sync').hidden, true)
+  assert.equal(ui.$('#section-eyebrow').textContent, 'YOUR PERSONAL LIBRARY')
+  assert.equal(ui.$('#section-title').textContent, '我的音乐')
+  assert.match(ui.$('#section-description').textContent, /^900 首音乐 · /)
   assert.equal(ui.homeLoads(), 1)
   ui.responses.push({ connected: true, libraryLoading: false, librarySize: 900 })
   await ui.run('checkTopStatus()')
   assert.equal(ui.homeLoads(), 1)
 })
 
-test('unknown totals use indeterminate progress and scan phase has clear text', () => {
+test('top status describes scan and discovery phases without inventing progress', () => {
   const ui = progressUI()
-  ui.run('updateHomeLibraryProgress({libraryLoading:true,libraryProgress:{phase:"artists"}})')
-  assert.equal(ui.$('#home-sync-progress').value, null)
-  assert.match(ui.$('#home-sync-text').textContent, /获取艺术家/)
-  ui.run('updateHomeLibraryProgress({libraryLoading:true,libraryProgress:{phase:"scan"}})')
-  assert.match(ui.$('#home-sync-text').textContent, /扫描媒体/)
+  assert.match(ui.run('libraryProgressText({phase:"artists"})'), /获取艺术家/)
+  assert.match(ui.run('libraryProgressText({phase:"scan"})'), /扫描媒体/)
+  assert.doesNotMatch(ui.run('libraryProgressText({phase:"songs"})'), /%/)
+})
+
+test('homepage no longer renders a sync banner', () => {
+  const html = readFileSync(new URL('../../web/index.html', import.meta.url), 'utf8')
+  assert.doesNotMatch(html, /home-library-sync|home-sync-progress/)
 })

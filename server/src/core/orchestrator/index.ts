@@ -21,6 +21,7 @@ export interface ResolveResult {
   url: string
   quality: Quality // 实际命中的音质
   sourceId: string // 实际命中的音源脚本 id
+  sourceName?: string // snapshot of the resolving script's display name
   platform: string // 实际命中的平台（换源后可能不同于请求）
   musicInfo: unknown // 实际命中的歌曲对象（换源后为其它平台的版本）
   toggled: boolean // 是否通过跨平台换源命中（洛雪 toggleSource 行为）
@@ -102,10 +103,11 @@ async function resolveForPlatform(
       try {
         // 关键：用底层「精确取指定音质」（getMusicUrlExact，不降级），
         // 因为跨音源的降级次序由编排器统一掌控。
+        const sourceName = sourceEngine.get(sourceId)?.info.name
         const url = await sourceEngine.getMusicUrlExact(sourceId, platform, musicInfo, q)
         attempts.push({ quality: q, sourceId, ok: true, platform, toggled })
         logger.info({ platform, quality: q, sourceId, toggled }, '[orchestrator] hit')
-        return { url, quality: q, sourceId, platform, musicInfo, toggled }
+        return { url, quality: q, sourceId, sourceName, platform, musicInfo, toggled }
       } catch (err) {
         const error = err instanceof Error ? err.message : String(err)
         attempts.push({ quality: q, sourceId, ok: false, error, platform, toggled })

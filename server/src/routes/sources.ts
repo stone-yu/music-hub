@@ -30,6 +30,13 @@ function view(s: LoadedSource) {
   }
 }
 
+export function listClientSources() {
+  return sourceEngine.list().map(source => {
+    const { id, name, version, author, status, enabled, platforms } = view(source)
+    return { id, name, version, author, status, enabled, platforms }
+  })
+}
+
 interface ImportContentBody {
   name?: string
   content?: string

@@ -5,7 +5,7 @@
 import Database from 'better-sqlite3'
 import path from 'node:path'
 import fs from 'node:fs'
-import { ROOT_DIR } from '../config.js'
+import { DATA_DIR } from '../config.js'
 import { logger } from '../logger.js'
 
 export type TaskStatus =
@@ -15,6 +15,16 @@ export type TaskStatus =
   | 'completed_with_warnings'
   | 'failed'
   | 'canceled'
+
+export interface DownloadTaskDetails {
+  sourceName?: string | null
+  imageUrl?: string | null
+  stage?: 'resolving' | 'metadata' | 'transferring' | 'tagging' | 'publishing'
+  transferProgress?: number | null
+  tagging?: { state: 'active' | 'completed' | 'completed_with_warnings' | 'failed' | 'skipped'; reason: string | null }
+  organizeHandoff?: 'pending' | 'skipped' | 'failed'
+  organizeError?: string
+}
 
 export interface DownloadTaskRow {
   id: string
@@ -27,7 +37,8 @@ export interface DownloadTaskRow {
   requested_quality: string
   actual_quality: string | null
   actual_source: string | null // 实际命中的音源脚本 id
-  music_info: string // JSON 序列化的 MusicInfo
+  task_details?: string | null // JSON DownloadTaskDetails; absent on old rows
+  music_info: string // JSON download input, including the frozen organize target for new tasks
   status: TaskStatus
   progress: number // 0-100
   file_path: string | null
@@ -42,11 +53,15 @@ let db: Database.Database
 
 export function initDb(): Database.Database {
   if (db) return db
-  // 默认 <root>/data；可用 RO_DB_DIR 覆盖（Docker 里指向单独映射的 /app/data/db，
-  // 避免 WAL 模式的 ro.db-wal/-shm 与单文件 bind mount 冲突）
-  const dataDir = process.env.RO_DB_DIR
-    ? path.resolve(process.env.RO_DB_DIR)
-    : path.join(ROOT_DIR, 'data')
+  // Preserve the earlier Compose layout (data/db/ro.db) and native layout (data/ro.db).
+  // SQLite and its WAL stay together on the full data mount. Never silently choose between two DBs.
+  const nested = path.join(DATA_DIR, 'db')
+  const legacyDbExists = fs.existsSync(path.join(DATA_DIR, 'ro.db'))
+  const nestedDbExists = fs.existsSync(path.join(nested, 'ro.db'))
+  if (!process.env.RO_DB_DIR && legacyDbExists && nestedDbExists) {
+    throw new Error('Both data/ro.db and data/db/ro.db exist; set RO_DB_DIR to the directory of the database to use')
+  }
+  const dataDir = process.env.RO_DB_DIR ? path.resolve(process.env.RO_DB_DIR) : legacyDbExists ? DATA_DIR : nested
   fs.mkdirSync(dataDir, { recursive: true })
   const dbPath = path.join(dataDir, 'ro.db')
   db = new Database(dbPath)
@@ -63,6 +78,7 @@ export function initDb(): Database.Database {
       requested_quality TEXT NOT NULL,
       actual_quality TEXT,
       actual_source TEXT,
+      task_details TEXT,
       music_info TEXT NOT NULL,
       status TEXT NOT NULL,
       progress INTEGER NOT NULL DEFAULT 0,
@@ -76,6 +92,9 @@ export function initDb(): Database.Database {
     CREATE INDEX IF NOT EXISTS idx_tasks_status ON download_tasks(status);
     CREATE INDEX IF NOT EXISTS idx_tasks_created ON download_tasks(created_at);
   `)
+  if (!(db.pragma('table_info(download_tasks)') as { name: string }[]).some(column => column.name === 'task_details')) {
+    db.exec('ALTER TABLE download_tasks ADD COLUMN task_details TEXT')
+  }
   logger.info(`SQLite ready at ${dbPath}`)
   return db
 }
@@ -86,7 +105,7 @@ function getDb(): Database.Database {
 
 const COLUMNS = [
   'id', 'keyword_source', 'platform', 'songmid', 'name', 'singer', 'album',
-  'requested_quality', 'actual_quality', 'actual_source', 'music_info',
+  'requested_quality', 'actual_quality', 'actual_source', 'task_details', 'music_info',
   'status', 'progress', 'file_path', 'file_size', 'warnings', 'error',
   'created_at', 'updated_at',
 ] as const
@@ -94,7 +113,7 @@ const COLUMNS = [
 export const taskStore = {
   insert(row: DownloadTaskRow): void {
     const placeholders = COLUMNS.map((c) => `@${c}`).join(', ')
-    getDb().prepare(`INSERT INTO download_tasks (${COLUMNS.join(', ')}) VALUES (${placeholders})`).run(row)
+    getDb().prepare(`INSERT INTO download_tasks (${COLUMNS.join(', ')}) VALUES (${placeholders})`).run({ ...row, task_details: row.task_details ?? null })
   },
 
   update(id: string, patch: Partial<DownloadTaskRow>): void {
@@ -126,7 +145,7 @@ export const taskStore = {
   /** 启动时把中断的 active 任务标记回 pending（重启续跑） */
   requeueInterrupted(): number {
     const res = getDb()
-      .prepare(`UPDATE download_tasks SET status = 'pending', progress = 0, updated_at = ? WHERE status = 'active'`)
+      .prepare(`UPDATE download_tasks SET status = 'pending', progress = 0, actual_quality = NULL, actual_source = NULL, task_details = NULL, updated_at = ? WHERE status = 'active'`)
       .run(Date.now())
     return res.changes
   },

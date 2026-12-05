@@ -8,10 +8,11 @@
  */
 import type { FastifyInstance } from 'fastify'
 import { scrapeOrchestrator } from '../core/scrape/orchestrator.js'
-import { organizeFile } from '../core/scrape/organize.js'
+import { organizeFile, OrganizeDirectoryError, requireOrganizeTarget } from '../core/scrape/organize.js'
 import { navidromeClient } from '../core/navidrome/client.js'
 import { library } from '../core/library/cache.js'
-import { config } from '../core/config.js'
+import { DataPathError } from '../core/config.js'
+import { logger } from '../core/logger.js'
 import type { ScrapeStatus } from '../core/db/scrape.js'
 
 interface TasksQuery {
@@ -41,25 +42,43 @@ export async function scrapeRoutes(app: FastifyInstance): Promise<void> {
   })
 
   app.post<{ Params: { downloadTaskId: string } }>('/api/v1/scrape/tasks/:downloadTaskId', async (req, reply) => {
-    const id = await scrapeOrchestrator.enqueueByDownloadTask(req.params.downloadTaskId)
-    if (!id) return reply.code(400).send({ error: '下载任务不存在、无文件或已刮削' })
-    return { status: 'ok', scrapeTaskId: id }
+    try {
+      const id = await scrapeOrchestrator.enqueueByDownloadTask(req.params.downloadTaskId)
+      if (!id) return reply.code(400).send({ error: '下载任务不存在、无文件或已刮削' })
+      return { status: 'ok', scrapeTaskId: id }
+    } catch (err) {
+      if (err instanceof OrganizeDirectoryError) return reply.code(409).send({ error: err.message })
+      if (err instanceof DataPathError) return reply.code(400).send({ error: err.message })
+      throw err
+    }
   })
 
-  app.post('/api/v1/scrape/scan', async () => {
-    library.refresh(false)
-    void navidromeClient.startScanAndWait(120_000, 3_000).then(() => library.refresh(false))
-    return { status: 'ok', scanning: true }
+  app.post('/api/v1/scrape/scan', async (_req, reply) => {
+    const client = navidromeClient
+    if (!client.configured) return reply.code(409).send({ error: '未配置 Navidrome，无法扫描' })
+    if (!await client.startScan()) return reply.code(502).send({ error: 'Navidrome 未能启动扫描' })
+    void client.waitForScan().then(() => library.refresh(false)).catch((err: Error) => {
+      logger.warn({ error: err.message }, '[scrape] manual scan not confirmed')
+    })
+    return reply.code(202).send({ status: 'accepted' })
   })
 
   app.post<{ Body: OrganizeBody }>('/api/v1/scrape/organize', async (req, reply) => {
     const { filePath, name, singer, album } = req.body ?? {}
-    if (!filePath?.trim() || !name?.trim()) return reply.code(400).send({ error: 'filePath 和 name 必填' })
+    if (typeof filePath !== 'string' || !filePath.trim() || typeof name !== 'string' || !name.trim()) {
+      return reply.code(400).send({ error: 'filePath 和 name 必填' })
+    }
+    if ((singer !== undefined && typeof singer !== 'string') || (album !== undefined && typeof album !== 'string')) {
+      return reply.code(400).send({ error: 'singer 和 album 必须为字符串' })
+    }
     try {
-      const { targetPath } = await organizeFile(filePath.trim(), name.trim(), singer ?? '', album ?? '', config.scrape.targetDir)
+      const target = await requireOrganizeTarget()
+      const { targetPath } = await organizeFile(filePath.trim(), name.trim(), singer ?? '', album ?? '', target)
       return { status: 'ok', targetPath }
     } catch (err) {
-      return reply.code(500).send({ error: (err as Error).message })
+      if (err instanceof OrganizeDirectoryError) return reply.code(409).send({ error: err.message })
+      if (err instanceof DataPathError) return reply.code(400).send({ error: err.message })
+      throw err
     }
   })
 }

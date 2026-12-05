@@ -7,21 +7,14 @@ services:
       - "4733:23330"
     environment:
       TZ: Asia/Shanghai
-      # Navidrome 连接（环境变量配，无需 config.yaml）
-      NAVIDROME_URL: "http://your-navidrome:4533/"
-      NAVIDROME_USER: "your-username"
-      NAVIDROME_PASS: "your-password"
-      # Web 登录密码
-      LOGIN_PASSWORD: "your-login-password"
+      RO_CONFIG_DIR: /app/config
+      RO_DATA_DIR: /app/data
+      # Navidrome 环境变量仅作未保存 YAML 字段的后备值；也可以在网页保存连接。
+      NAVIDROME_URL: "${NAVIDROME_URL:-}"
+      NAVIDROME_USER: "${NAVIDROME_USER:-}"
+      NAVIDROME_PASS: "${NAVIDROME_PASS:-}"
+      LOGIN_PASSWORD: "${LOGIN_PASSWORD:-}"
     volumes:
-      # 配置目录（映射整个目录，放 config.yaml；不映射则用容器内置默认配置）
-      - ./config:/app/config
-      # 下载的歌曲（让 Navidrome 也挂载此目录即可扫描入库）
-      - ./data/downloads:/app/data/downloads
-      # 刮削整理后的歌曲（按 艺术家/专辑 结构，映射到 Navidrome 音乐目录）
-      - ./data/scraped:/app/data/scraped
-      # 音源脚本目录（放 lx-music 音源 .js）
-      - ./data/sources:/app/data/sources
-      # 持久化数据（SQLite 数据库 + 曲库缓存）
-      - ./data/db:/app/data/db
+      - "${MUSIC_HUB_CONFIG_DIR:-./config}:/app/config"
+      - "${MUSIC_HUB_DATA_DIR:-./data}:/app/data"
     mem_limit: 512m

@@ -54,9 +54,13 @@ function toMatchInput(list: MusicInfo[], platform: Platform): MatchInput[] {
   return list.map((s) => ({ title: s.name, artist: s.singer, source: platform }))
 }
 
+const connectionChanged = { error: '连接配置已变更，请重试' }
+
 export async function navidromeRoutes(app: FastifyInstance): Promise<void> {
-  app.get('/api/v1/navidrome/status', async () => {
-    const connected = await navidromeClient.ping()
+  app.get('/api/v1/navidrome/status', async (_req, reply) => {
+    const client = navidromeClient
+    const connected = await client.ping()
+    if (client !== navidromeClient) return reply.code(409).send(connectionChanged)
     const st = library.getStatus()
     return {
       connected,
@@ -69,12 +73,14 @@ export async function navidromeRoutes(app: FastifyInstance): Promise<void> {
   })
 
   // 曲库统计：歌曲数/艺术家数/专辑数 + Navidrome 歌单列表（只读）
-  app.get('/api/v1/navidrome/stats', async () => {
+  app.get('/api/v1/navidrome/stats', async (_req, reply) => {
+    const client = navidromeClient
     const songs = library.getSongs()
     const artists = new Set(songs.map((s) => s.artist))
     const albums = new Set(songs.map((s) => s.album).filter(Boolean))
     let playlists: any[] = []
-    try { playlists = await navidromeClient.getPlaylists() } catch { /* best-effort */ }
+    try { playlists = await client.getPlaylists() } catch { /* best-effort */ }
+    if (client !== navidromeClient) return reply.code(409).send(connectionChanged)
     return {
       songCount: songs.length,
       artistCount: artists.size,
@@ -90,17 +96,35 @@ export async function navidromeRoutes(app: FastifyInstance): Promise<void> {
     }
   })
 
+  app.get<{ Querystring: {kind?: string} }>('/api/v1/navidrome/groups', async (req, reply) => {
+    const kind = req.query.kind
+    if (kind !== 'artist' && kind !== 'album') return reply.code(400).send({error: 'Unknown grouping'})
+    const groups = new Map<string, { name: string; count: number; coverArt?: string }>()
+    for (const song of library.getSongs()) {
+      const name = song[kind]
+      if (!name) continue
+      const group = groups.get(name) ?? { name, count: 0 }
+      group.count++
+      group.coverArt ||= song.coverArt
+      groups.set(name, group)
+    }
+    return [...groups.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
+  })
   // 曲库歌曲列表（来自本地缓存，含封面/时长/格式，供"曲库歌曲"页）
   //   分页 + keyword 过滤（title/artist/album 包含，大小写不敏感），避免大库一次性传输+渲染卡顿
-  app.get<{ Querystring: { page?: string; pageSize?: string; keyword?: string } }>('/api/v1/navidrome/songs', async (req) => {
+  app.get<{ Querystring: { page?: string; pageSize?: string; keyword?: string; album?: string; artist?: string; starred?: string } }>('/api/v1/navidrome/songs', async (req, reply) => {
     const page = Math.max(1, parseInt(req.query.page ?? '1', 10) || 1)
     const pageSize = Math.max(1, Math.min(500, parseInt(req.query.pageSize ?? '18', 10) || 18))
     const kw = (req.query.keyword ?? '').trim().toLowerCase()
     const all = library.getSongs()
+    const client = navidromeClient
+    const ids = req.query.starred === "1" ? await client.getStarredSongIds() : null
+    if (client !== navidromeClient) return reply.code(409).send(connectionChanged)
+    const scoped = all.filter(s => (!ids || ids.has(s.id)) && (!req.query.album || req.query.album === s.album) && (!req.query.artist || req.query.artist === s.artist))
     // keyword 过滤
     const filtered = kw
-      ? all.filter((s) => `${s.title} ${s.artist} ${s.album ?? ''}`.toLowerCase().includes(kw))
-      : all
+      ? scoped.filter((s) => `${s.title} ${s.artist} ${s.album ?? ''}`.toLowerCase().includes(kw))
+      : scoped
     const total = filtered.length
     const totalPages = Math.max(1, Math.ceil(total / pageSize))
     const start = (page - 1) * pageSize
@@ -125,6 +149,27 @@ export async function navidromeRoutes(app: FastifyInstance): Promise<void> {
     }
   })
 
+  // Independent endpoint: preserve the three legacy lists for existing consumers.
+  app.get('/api/v1/navidrome/home-shelves', async (_req, reply) => {
+    const client = navidromeClient
+    const songs = [...library.getSongs()]
+    const stars = await client.getStarredSongIds()
+    if (client !== navidromeClient) return reply.code(409).send(connectionChanged)
+    let seed = Math.floor(Date.now() / 21600000) >>> 0
+    for (let i=songs.length-1; i>0; i--) {
+      seed = (Math.imul(seed,1664525)+1013904223) >>> 0
+      const j = seed % (i+1); [songs[i],songs[j]] = [songs[j]!,songs[i]!]
+    }
+    const byGenre = (pattern: RegExp) => songs.filter(s => pattern.test(s.genre ?? '')).slice(0,15)
+    const cutoff = Date.now() - 30*86400000
+    return {
+      library: songs.slice(0,15), favorites: songs.filter(s=>stars.has(s.id)).slice(0,15),
+      kids: byGenre(/儿歌|儿童歌曲|童谣|children|kids/i), folk: byGenre(/民谣|\bfolk\b/i),
+      relaxed: byGenre(/轻音乐|舒缓|放松|easy listening|ambient|relax/i),
+      popular: songs.filter(s=>(s.playCount ?? 0)>0).sort((a,b)=>b.playCount!-a.playCount!).slice(0,15),
+      rediscover: songs.filter(s=>Date.parse(s.played ?? '')<cutoff).sort((a,b)=>Date.parse(a.played!)-Date.parse(b.played!)).slice(0,15),
+    }
+  })
   // 首页推荐：3 个榜单各 N 首（默认5），全部从本地曲库排序
   //   new=新歌推荐(created 降序) / taste=偏好推荐(playCount 降序) / longTime=好久没听(playCount>0 升序)
   app.get<{ Querystring: { limit?: string } }>('/api/v1/navidrome/recommendations', async (req) => {
@@ -150,7 +195,9 @@ export async function navidromeRoutes(app: FastifyInstance): Promise<void> {
 
   // 歌单详情（含内含歌曲，供"曲库歌单"页点击进入详情）
   app.get<{ Params: { id: string } }>('/api/v1/navidrome/playlist/:id', async (req, reply) => {
-    const r = await navidromeClient.getPlaylist(req.params.id)
+    const client = navidromeClient
+    const r = await client.getPlaylist(req.params.id)
+    if (client !== navidromeClient) return reply.code(409).send(connectionChanged)
     if (!r?.playlist) return reply.code(404).send({ error: '歌单不存在或获取失败' })
     const pl: any = r.playlist
     const entries = (pl.entry ?? []).map((s: any) => ({
@@ -177,16 +224,28 @@ export async function navidromeRoutes(app: FastifyInstance): Promise<void> {
 
   // 封面图代理：凭据不暴露给浏览器，前端 <img src="/cover/:id">
   app.get<{ Params: { id: string } }>('/api/v1/navidrome/cover/:id', async (req, reply) => {
-    const buf = await navidromeClient.getCoverArt(req.params.id)
+    reply.header('Cache-Control', 'private, no-store')
+    const client = navidromeClient
+    const buf = await client.getCoverArt(req.params.id)
+    if (client !== navidromeClient) return reply.code(409).send(connectionChanged)
     if (!buf) return reply.code(404).send({ error: '封面不存在' })
-    reply.header('Cache-Control', 'public, max-age=86400')
     return reply.type('image/jpeg').send(buf)
   })
 
   // 音视频流代理：保留 Range / 206 / 416，支持浏览器拖动播放进度。
   app.get<{ Params: { id: string } }>('/api/v1/navidrome/stream/:id', async (req, reply) => {
+    reply.header('Cache-Control', 'private, no-store')
+    const client = navidromeClient
+    if (!client.configured) return reply.code(503).send({ error: '未配置 Navidrome 连接' })
     const song = library.getSongs().find((s) => s.id === req.params.id)
-    return proxyMediaStream(req, reply, navidromeClient.streamUrl(req.params.id), song?.suffix)
+    return proxyMediaStream(req, reply, client.streamUrl(req.params.id), song?.suffix, async (input, init) => {
+      try {
+        const upstream = await fetch(input, { ...init, redirect: 'error' })
+        if (client === navidromeClient) return upstream
+        await upstream.body?.cancel()
+      } catch { /* Never expose a credential-bearing upstream URL in errors. */ }
+      throw new Error('无法读取 Navidrome 音频流')
+    })
   })
 
   app.post<{ Querystring: RefreshQuery }>('/api/v1/navidrome/library/refresh', async (req) => {
@@ -279,8 +338,10 @@ export async function navidromeRoutes(app: FastifyInstance): Promise<void> {
   })
 
   // 已收藏歌曲 id 列表（供曲库歌曲页批量比对收藏状态）
-  app.get('/api/v1/navidrome/starred', async () => {
-    const ids = await navidromeClient.getStarredSongIds()
+  app.get('/api/v1/navidrome/starred', async (_req, reply) => {
+    const client = navidromeClient
+    const ids = await client.getStarredSongIds()
+    if (client !== navidromeClient) return reply.code(409).send(connectionChanged)
     return { ids: Array.from(ids) }
   })
 

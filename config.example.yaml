@@ -6,9 +6,10 @@ auth:
   apiKey: ""
   webLogin:
     username: admin
-    password: admin
+    password: "" # 首次启动请设置此值或传入 LOGIN_PASSWORD。
 download:
-  dir: data/downloads
+  # 相对于数据根目录；留空则禁用下载，例如 downloads。
+  dir: ""
   concurrency: 3
   defaultQuality: flac
   nameTemplate: "{name} - {singer}"
@@ -40,11 +41,20 @@ smokeTest:
 log:
   level: info
 navidrome:
-  url: http://your-navidrome:4533/
-  user: admin
+  url: ""
+  user: ""
   password: ""
-  musicDir: data/scraped
 scrape:
   enabled: true
   autoOnDownload: true
-  targetDir: data/scraped
+  # 在 Web 设置中添加整理目录；旧版单目录 targetDir 仍可读取。
+  targetDirs: []
+  defaultTargetId: ""
+  targetDir: ""
+  # 列表的 localDir 为 data 下的子目录；相对的 Navidrome 路径前缀可用 .
+  # 未配置 libraryMappings 时兼容旧版的 libraryRemoteDir/libraryLocalDir；[] 清空映射。
+  # libraryMappings:
+  #   - { remoteDir: /music, localDir: data/music }
+  #   - { remoteDir: /music/live, localDir: data/concerts }
+  libraryRemoteDir: ""
+  libraryLocalDir: ""

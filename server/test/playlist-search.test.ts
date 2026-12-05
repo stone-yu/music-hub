@@ -16,7 +16,7 @@ function setup(value: string) {
     openPlaylistDetail: async (...args: any[]) => opened.push(args),
   })
   const source = readFileSync(new URL('../../web/app.js', import.meta.url), 'utf8')
-  vm.runInContext(source.slice(source.indexOf("$('#pl-search-btn').addEventListener"), source.indexOf("$('#pl-refresh-btn').addEventListener")), context)
+  vm.runInContext(source.slice(source.indexOf("$('#pl-search-btn').addEventListener"), source.indexOf('async function openPlaylistDetail')), context)
   // addEventListener stores the click listener in the mock's click property.
   return { $, calls, opened, submit: () => $('#pl-search-btn').click() }
 }

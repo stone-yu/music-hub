@@ -35,14 +35,15 @@ FROM node:22-bookworm-slim AS runtime
 # sharp 运行期依赖（libvips 由 sharp 0.33 自带预编译二进制，无需额外 apt）
 # 时区数据 + ca 证书（HTTPS 音源）
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates tzdata \
+ && apt-get install -y --no-install-recommends ca-certificates tzdata ffmpeg \
  && rm -rf /var/lib/apt/lists/*
 
 ENV NODE_ENV=production \
     TZ=Asia/Shanghai \
     RO_SERVER_HOST=0.0.0.0 \
     RO_SERVER_PORT=23330 \
-    RO_DB_DIR=/app/data/db
+    RO_CONFIG_DIR=/app/config \
+    RO_DATA_DIR=/app/data
 
 WORKDIR /app/server
 
@@ -54,12 +55,9 @@ COPY --from=builder /app/server/package.json ./package.json
 # 静态前端（相对 ROOT_DIR=/app 解析）
 COPY web /app/web
 
-# 容器内 /app 布局对齐代码里的 ROOT_DIR(=server/../..)：
-#   /app/config/config.yaml  /app/data/{downloads,sources,db}  /app/web
-# config/ 与 data/ 通过 volume 从宿主机映射进来（见 compose）
-# 复制默认配置（用户可挂载覆盖）
-COPY config.example.yaml /app/config/config.yaml
-RUN mkdir -p /app/data/downloads /app/data/sources /app/data/db
+# Keep the fallback template outside the config mount so an empty bind mount can start.
+COPY config.example.yaml /app/config.example.yaml
+RUN mkdir -p /app/config /app/data
 
 EXPOSE 23330
 

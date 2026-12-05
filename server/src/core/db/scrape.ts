@@ -31,6 +31,7 @@ export interface ScrapeTaskRow {
   target_path: string | null
   status: ScrapeStatus
   error: string | null
+  scan_confirmed_at?: number | null // Legacy 'done' did not always verify the scanner.
   created_at: number
   updated_at: number
 }
@@ -51,12 +52,16 @@ function ensureTables(): void {
       target_path TEXT,
       status TEXT NOT NULL,
       error TEXT,
+      scan_confirmed_at INTEGER,
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_scrape_status ON scrape_tasks(status);
     CREATE INDEX IF NOT EXISTS idx_scrape_dl ON scrape_tasks(download_task_id);
   `)
+  if (!(db.pragma('table_info(scrape_tasks)') as { name: string }[]).some(column => column.name === 'scan_confirmed_at')) {
+    db.exec('ALTER TABLE scrape_tasks ADD COLUMN scan_confirmed_at INTEGER')
+  }
   inited = true
 }
 
@@ -106,6 +111,16 @@ export const scrapeStore = {
     return initDb()
       .prepare('SELECT * FROM scrape_tasks WHERE download_task_id = ? ORDER BY created_at DESC LIMIT 1')
       .get(downloadTaskId) as ScrapeTaskRow | undefined
+  },
+
+  markInterrupted(): void {
+    ensureTables()
+    const db = initDb()
+    db.prepare(`UPDATE scrape_tasks SET status = 'failed', error = ?, updated_at = ?
+      WHERE status IN ('pending', 'organizing', 'organized', 'scanning')`).run('服务重启，整理或扫描未能确认完成', Date.now())
+    db.prepare(`UPDATE download_tasks SET task_details = json_set(task_details, '$.organizeHandoff', 'failed', '$.organizeError', ?), updated_at = ?
+      WHERE json_extract(task_details, '$.organizeHandoff') = 'pending'
+        AND NOT EXISTS (SELECT 1 FROM scrape_tasks WHERE download_task_id = download_tasks.id)`).run('服务重启，整理未能确认启动', Date.now())
   },
 
   createId(): string {

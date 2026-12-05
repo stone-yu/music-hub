@@ -1,0 +1,39 @@
+*, *::before, *::after { box-sizing: border-box; }
+:root { color-scheme: light; --ink: #171918; --paper: #f7f7f4; --muted: #5b615c; --line: #d7dad4; }
+body { margin: 0; background: var(--paper); color: var(--ink); font-family: "Avenir Next", "PingFang SC", "Microsoft YaHei", sans-serif; }
+[hidden] { display: none !important; }
+.login-layout { min-height: 100vh; min-height: 100dvh; display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); }
+.login-art { min-height: 580px; position: relative; isolation: isolate; overflow: hidden; display: flex; flex-direction: column; justify-content: space-between; gap: 64px; padding: clamp(30px, 6vw, 94px); background: radial-gradient(ellipse at 72% 34%, #333c36, #171b18 58%, #111412); color: #f4f5ee; }
+.login-brand { display: flex; gap: 13px; align-items: center; font-weight: 650; font-size: 17px; letter-spacing: .08em; }
+.login-brand img { display: block; border-radius: 10px; outline: 1px solid #ffffff20; }
+.login-record { position: absolute; z-index: -1; width: clamp(360px, 43vw, 680px); aspect-ratio: 1; right: -8%; top: 45%; transform: translateY(-50%); border: 1px solid #a5c3a72c; border-radius: 50%; box-shadow: 0 35px 75px #0006; display: grid; place-items: center; background: repeating-radial-gradient(circle, #a8c3ad18 0 1px, transparent 1px 10px), conic-gradient(from 10deg, #242a25, #3e4941, #1b211c, #323e35, #242a25); mask-image: linear-gradient(#000 60%, #0007); }
+.login-record span { position: relative; width: 29%; aspect-ratio: 1; border-radius: 50%; background: #9ba99a; border: 6px solid #bac6b7; box-shadow: 0 0 24px #0005; }
+.login-record span::after { content: ''; position: absolute; inset: 46%; border-radius: 50%; background: #18201a; }
+.login-manifesto { align-self: flex-start; text-shadow: 0 2px 18px #1118; }
+.login-kicker { display: block; font-size: 11px; font-weight: 680; letter-spacing: .24em; }
+.login-manifesto .login-kicker { color: #c0c9bf; }
+.login-manifesto p { margin: 15px 0 0; font-size: clamp(34px, 4.3vw, 72px); line-height: 1.19; font-weight: 750; letter-spacing: -.055em; }
+.login-panel { display: grid; place-items: center; padding: clamp(24px, 6vw, 96px); }
+.login-form { width: 100%; max-width: 380px; }
+.login-intro { margin-bottom: 32px; }
+.login-intro .login-kicker { color: var(--muted); }
+.login-intro h1 { font-size: clamp(32px, 3.55vw, 49px); line-height: 1.16; letter-spacing: -.055em; margin: 10px 0; }
+.login-intro p { margin: 0; color: var(--muted); }
+.login-form label { display: block; margin-bottom: 8px; font-size: 14px; font-weight: 650; }
+.login-form input { display: block; width: 100%; padding: 0 15px; height: 52px; margin: 0 0 18px; border: 1px solid var(--line); border-radius: 10px; background: #fff; color: var(--ink); font: inherit; }
+.login-form input::placeholder { color: #6a706c; }
+.login-form button { display: flex; width: 100%; justify-content: space-between; align-items: center; gap: 12px; min-height: 52px; padding: 0 16px; margin-top: 24px; border: 0; border-radius: 10px; background: #222723; color: #fff; font: inherit; font-weight: 650; cursor: pointer; }
+.login-form button:hover:not(:disabled) { background: #39453b; }
+.login-form button:disabled { opacity: .65; cursor: default; }
+.login-form :is(input, button):focus-visible { outline: 2px solid #4e7059; outline-offset: 3px; }
+.login-message { margin-bottom: 14px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: #eceee9; color: #3e473e; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+@media (max-width: 720px) {
+  .login-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; }
+  .login-art { min-height: 168px; gap: 20px; padding: 23px 26px; }
+  .login-brand img { width: 32px; height: 32px; border-radius: 8px; }
+  .login-manifesto p { margin-top: 7px; font-size: clamp(23px, 6vw, 32px); }
+  .login-manifesto br { display: none; }
+  .login-record { width: min(260px, 58vw); right: -7%; top: 57%; }
+  .login-panel { padding: 34px 26px; }
+  .login-intro { margin-bottom: 23px; }
+}

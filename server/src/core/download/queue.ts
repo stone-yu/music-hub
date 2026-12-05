@@ -7,14 +7,17 @@
 import PQueue from 'p-queue'
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { taskStore, initDb, type DownloadTaskRow, type TaskStatus } from '../db/index.js'
+import { taskStore, initDb, type DownloadTaskDetails, type DownloadTaskRow, type TaskStatus } from '../db/index.js'
+import { scrapeStore } from '../db/scrape.js'
+import { taskImageUrl, readTaskDetails, toTaskView } from './task-view.js'
 import { orchestrator } from '../orchestrator/index.js'
-import { downloader } from './index.js'
+import { downloader, DownloadDirectoryError, requireDownloadDirectory } from './index.js'
 import { fetchLyric, fetchCoverUrl } from '../adapters/metadata.js'
 import { config } from '../config.js'
 import { logger } from '../logger.js'
 import type { MusicInfo } from '../adapters/common.js'
 import type { Quality } from '../source-engine/lx-env.js'
+import type { FrozenScrapeTarget } from '../scrape/targets.js'
 
 export interface EnqueueInput {
   platform: string
@@ -22,33 +25,15 @@ export interface EnqueueInput {
   quality: Quality
   primarySourceId?: string
   sourceIds?: string[]
+  scrapeTargetSnapshot: FrozenScrapeTarget | null
 }
 
-function toTaskView(row: DownloadTaskRow) {
-  return {
-    id: row.id,
-    platform: row.platform,
-    songmid: row.songmid,
-    name: row.name,
-    singer: row.singer,
-    album: row.album,
-    requestedQuality: row.requested_quality,
-    actualQuality: row.actual_quality,
-    actualSource: row.actual_source,
-    status: row.status,
-    progress: row.progress,
-    filePath: row.file_path,
-    fileSize: row.file_size,
-    warnings: row.warnings ? (JSON.parse(row.warnings) as string[]) : [],
-    error: row.error,
-    scrape_status: null as string | null, // 路由层从 scrape_tasks 表填充
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
-  }
-}
+const taskView = (row: DownloadTaskRow) => toTaskView(row, scrapeStore.findByDownloadTask(row.id))
 
 class DownloadQueue extends EventEmitter {
   private queue = new PQueue({ concurrency: config.download.concurrency })
+  private scheduled = new Set<string>()
+  private controllers = new Map<string, AbortController>()
 
   setConcurrency(n: number): void {
     this.queue.concurrency = n
@@ -56,15 +41,25 @@ class DownloadQueue extends EventEmitter {
 
   init(): void {
     initDb()
+    scrapeStore.markInterrupted()
     const requeued = taskStore.requeueInterrupted()
     if (requeued > 0) logger.warn(`[queue] requeued ${requeued} interrupted task(s)`)
-    // 重启续跑：把所有 pending 重新塞进内存队列
+    this.resumePending()
+  }
+
+  resumePending(): void {
+    if (!config.download.dir) return
     for (const row of taskStore.list({ status: 'pending', limit: 1000 })) {
       this.schedule(row.id)
     }
   }
 
+  async ensureReady(): Promise<void> {
+    await requireDownloadDirectory()
+  }
+
   enqueue(input: EnqueueInput): string {
+    if (!config.download.dir) throw new DownloadDirectoryError('未配置下载目录，请先在设置中配置')
     const id = randomUUID()
     const now = Date.now()
     const row: DownloadTaskRow = {
@@ -91,30 +86,50 @@ class DownloadQueue extends EventEmitter {
       updated_at: now,
     }
     taskStore.insert(row)
-    this.emit('task:created', toTaskView(row))
+    this.emit('task:created', taskView(row))
     this.schedule(id)
     return id
   }
 
   private schedule(id: string): void {
-    void this.queue.add(() => this.run(id))
+    if (this.scheduled.has(id)) return
+    this.scheduled.add(id)
+    void this.queue.add(async () => {
+      const controller = new AbortController()
+      this.controllers.set(id, controller)
+      try {
+        await this.run(id, controller.signal)
+      } finally {
+        this.controllers.delete(id)
+        this.scheduled.delete(id)
+        // A canceled attempt may have been retried while its async work was unwinding.
+        if (controller.signal.aborted && taskStore.get(id)?.status === 'pending') this.schedule(id)
+      }
+    })
   }
 
   private setStatus(id: string, status: TaskStatus, patch: Partial<DownloadTaskRow> = {}): void {
     taskStore.update(id, { status, ...patch })
     const row = taskStore.get(id)
-    if (row) this.emit(`task:${status}`, toTaskView(row))
+    if (row) this.emit(`task:${status}`, taskView(row))
   }
 
-  private async run(id: string): Promise<void> {
+  private async run(id: string, signal: AbortSignal): Promise<void> {
     const row = taskStore.get(id)
-    if (!row || row.status === 'canceled') return
-    const input = JSON.parse(row.music_info) as EnqueueInput
-
-    this.setStatus(id, 'active', { progress: 0 })
-    this.emit('task:active', toTaskView(taskStore.get(id)!))
+    if (!row || row.status !== 'pending' || !config.download.dir) return
 
     try {
+      await requireDownloadDirectory()
+      if (signal.aborted || taskStore.get(id)?.status !== 'pending') return
+      const input = JSON.parse(row.music_info) as EnqueueInput
+      const details: DownloadTaskDetails = { stage: 'resolving', transferProgress: null }
+      const updateDetails = (patch: Partial<DownloadTaskRow> = {}, event = true) => {
+        signal.throwIfAborted()
+        taskStore.update(id, { ...patch, task_details: JSON.stringify(details) })
+        const next = event && taskStore.get(id)
+        if (next) this.emit('task:active', taskView(next))
+      }
+      this.setStatus(id, 'active', { progress: 0, task_details: JSON.stringify(details) })
       // 1) 编排器跨音源取 URL（同音质横向找遍 → 降级）
       const { result, attempts } = await orchestrator.resolveUrl({
         platform: input.platform,
@@ -128,6 +143,10 @@ class DownloadQueue extends EventEmitter {
       // 换源后：歌词/封面/标签都用实际命中的平台与歌曲对象（洛雪 toggleSource 行为）
       const effPlatform = result.platform
       const effMusicInfo = result.musicInfo as MusicInfo
+      details.stage = 'metadata'
+      details.sourceName = result.sourceName
+      details.imageUrl = taskImageUrl(effMusicInfo.img)
+      updateDetails({ actual_quality: result.quality, actual_source: result.toggled ? `${result.sourceId}@${result.platform}` : result.sourceId })
 
       // 2) 歌词 + 封面（best-effort，走平台官方接口，洛雪逻辑：不走音源）
       const [lyricRes, coverUrl] = await Promise.all([
@@ -135,6 +154,9 @@ class DownloadQueue extends EventEmitter {
         fetchCoverUrl(effPlatform, effMusicInfo),
       ])
       const lyric = lyricRes?.lyric ?? null
+      details.stage = 'transferring'
+      details.imageUrl ??= taskImageUrl(coverUrl)
+      updateDetails()
 
       // 3) 下载 + 元数据（标题/歌手/专辑仍用原曲信息，保持用户搜索预期；封面/歌词用实际命中源）
       const outcome = await downloader.download(
@@ -149,16 +171,41 @@ class DownloadQueue extends EventEmitter {
         },
         input.musicInfo,
         (received, total, percent) => {
-          taskStore.update(id, { progress: percent })
-          this.emit('task:progress', { id, received, total, percent })
+          if (signal.aborted) return
+          const measured = total > 0 ? Math.max(0, Math.min(100, percent)) : null
+          if (measured !== details.transferProgress) {
+            details.transferProgress = measured
+            updateDetails({ progress: measured ?? 0 }, false)
+          }
+          this.emit('task:progress', { id, received, total, percent: measured ?? 0 })
+        },
+        {
+          signal,
+          onTagging: () => {
+            details.stage = 'tagging'
+            details.transferProgress = 100
+            details.tagging = { state: 'active', reason: '正在写入音频标签' }
+            updateDetails({ progress: 100 })
+          },
+          onPublishing: (tagWarnings, tags) => {
+            details.stage = 'publishing'
+            details.tagging = {
+              state: tags === 'failed' ? 'failed' : tags === 'skipped' ? 'skipped' : tagWarnings.length ? 'completed_with_warnings' : 'completed',
+              reason: tagWarnings.length ? tagWarnings.join('；') : null,
+            }
+            updateDetails()
+          },
         },
       )
+      signal.throwIfAborted()
 
       // 换源提示先入 warnings，再判定最终状态（换源本身即视为 with_warnings）
       if (result.toggled) outcome.warnings.push(`跨平台换源：${input.platform} → ${result.platform}（原平台取 URL 失败，自动换到同款歌曲）`)
       const finalStatus: TaskStatus = outcome.warnings.length ? 'completed_with_warnings' : 'completed'
 
+      details.organizeHandoff = input.scrapeTargetSnapshot === null ? 'skipped' : 'pending'
       this.setStatus(id, finalStatus, {
+        task_details: JSON.stringify(details),
         progress: 100,
         actual_quality: result.quality,
         actual_source: result.toggled ? `${result.sourceId}@${result.platform}` : result.sourceId,
@@ -168,6 +215,7 @@ class DownloadQueue extends EventEmitter {
       })
       logger.info({ id, status: finalStatus, file: outcome.filePath, quality: result.quality, source: result.sourceId }, '[queue] done')
     } catch (err) {
+      if (signal.aborted) return
       const error = err instanceof Error ? err.message : String(err)
       this.setStatus(id, 'failed', { error })
       logger.error({ id, error }, '[queue] failed')
@@ -177,7 +225,8 @@ class DownloadQueue extends EventEmitter {
   cancel(id: string): boolean {
     const row = taskStore.get(id)
     if (!row) return false
-    if (row.status === 'pending' || row.status === 'active') {
+    if (row.status === 'pending' || (row.status === 'active' && readTaskDetails(row).stage !== 'publishing')) {
+      this.controllers.get(id)?.abort()
       this.setStatus(id, 'canceled')
       return true
     }
@@ -185,10 +234,12 @@ class DownloadQueue extends EventEmitter {
   }
 
   retry(id: string): boolean {
+    if (!config.download.dir) throw new DownloadDirectoryError('未配置下载目录，请先在设置中配置')
     const row = taskStore.get(id)
     if (!row) return false
     if (row.status === 'failed' || row.status === 'canceled' || row.status === 'completed_with_warnings') {
-      taskStore.update(id, { status: 'pending', progress: 0, error: null, warnings: null })
+      if (scrapeStore.findByDownloadTask(id)) return false
+      this.setStatus(id, 'pending', { progress: 0, error: null, warnings: null, actual_quality: null, actual_source: null, task_details: null, file_path: null, file_size: null })
       this.schedule(id)
       return true
     }
@@ -196,17 +247,18 @@ class DownloadQueue extends EventEmitter {
   }
 
   list(status?: TaskStatus) {
-    return taskStore.list({ status, limit: 200 }).map(toTaskView)
+    return taskStore.list({ status, limit: 200 }).map(taskView)
   }
 
   get(id: string) {
     const row = taskStore.get(id)
-    return row ? toTaskView(row) : undefined
+    return row ? taskView(row) : undefined
   }
 
   remove(id: string): boolean {
     const row = taskStore.get(id)
-    if (!row) return false
+    if (!row || (row.status === 'active' && readTaskDetails(row).stage === 'publishing')) return false
+    this.controllers.get(id)?.abort()
     taskStore.delete(id)
     return true
   }

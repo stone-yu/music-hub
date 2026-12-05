@@ -7,8 +7,10 @@
  * 安全：apiKey / webLogin.password 不回传明文，只回传是否已设置。
  */
 import crypto from 'node:crypto'
+import path from 'node:path'
 import type { FastifyInstance } from 'fastify'
-import { config, patchConfig } from '../core/config.js'
+import { config, patchConfig, DATA_DIR, resolveDataSubdirectory, DataPathError, type LibraryMapping, type ScrapeTarget } from '../core/config.js'
+import { canViewApiRecords } from './auth.js'
 import { notify } from '../core/notify/index.js'
 import { downloadQueue } from '../core/download/queue.js'
 import { rescheduleSmoke } from '../core/smoke/scheduler.js'
@@ -16,13 +18,16 @@ import { rescheduleSmoke } from '../core/smoke/scheduler.js'
 const QUALITIES = ['flac24bit', 'flac', '320k', '128k']
 
 /** 脱敏后的配置视图（不含密钥明文） */
-function safeView() {
+function safeView(absolutePaths = false) {
+  const displayPath = (directory: string) => !directory || absolutePaths ? directory : path.relative(DATA_DIR, directory)
   return {
+    ...(absolutePaths ? { dataRoot: DATA_DIR } : {}),
     auth: {
       // 只回传是否已设置 API Key，绝不回传明文（明文仅在生成的那一次响应里出现）
       apiKeySet: !!config.auth.apiKey,
     },
     download: {
+      dir: displayPath(config.download.dir),
       concurrency: config.download.concurrency,
       defaultQuality: config.download.defaultQuality,
       nameTemplate: config.download.nameTemplate,
@@ -52,13 +57,21 @@ function safeView() {
     scrape: {
       enabled: config.scrape.enabled,
       autoOnDownload: config.scrape.autoOnDownload,
-      targetDir: config.scrape.targetDir,
+      targetDir: displayPath(config.scrape.targetDir),
+      targetDirs: (config.scrape.targetDirs ?? []).map(({ id, name, dir }) => ({ id, name, dir: displayPath(dir) })),
+      defaultTargetId: config.scrape.defaultTargetId ?? '',
+      libraryRemoteDir: config.scrape.libraryRemoteDir,
+      libraryLocalDir: displayPath(config.scrape.libraryLocalDir),
+      libraryMappings: (config.scrape.libraryMappings ?? (config.scrape.libraryRemoteDir && config.scrape.libraryLocalDir
+        ? [{ remoteDir: config.scrape.libraryRemoteDir, localDir: config.scrape.libraryLocalDir }]
+        : [])).map(({ remoteDir, localDir }) => ({ remoteDir, localDir: displayPath(localDir) })),
     },
   }
 }
 
 interface SettingsPatch {
   download?: Partial<{
+    dir: string
     concurrency: number
     defaultQuality: string
     nameTemplate: string
@@ -78,14 +91,63 @@ interface SettingsPatch {
       serverChan?: { enabled?: boolean; sendKey?: string }
     }
   }
-  scrape?: { enabled?: boolean; autoOnDownload?: boolean; targetDir?: string }
+  scrape?: {
+    enabled?: boolean
+    autoOnDownload?: boolean
+    targetDir?: string
+    targetDirs?: ScrapeTarget[]
+    defaultTargetId?: string
+    libraryRemoteDir?: string
+    libraryLocalDir?: string
+    libraryMappings?: LibraryMapping[]
+  }
+}
+
+type PatchShape = { [key: string]: PatchShape | readonly [PatchShape] | 'string' | 'number' | 'boolean' }
+const patchShape: PatchShape = {
+  download: { dir: 'string', concurrency: 'number', defaultQuality: 'string', nameTemplate: 'string', embedCover: 'boolean', embedLyric: 'boolean', coverSize: 'number' },
+  scrape: {
+    enabled: 'boolean', autoOnDownload: 'boolean', targetDir: 'string',
+    targetDirs: [{ id: 'string', name: 'string', dir: 'string' }], defaultTargetId: 'string',
+    libraryRemoteDir: 'string', libraryLocalDir: 'string', libraryMappings: [{ remoteDir: 'string', localDir: 'string' }],
+  },
+  smokeTest: {
+    enabled: 'boolean', cron: 'string', keyword: 'string', checkLyric: 'boolean', checkPic: 'boolean', alertThreshold: 'number',
+    alert: { bark: { enabled: 'boolean', serverUrl: 'string', deviceKey: 'string' }, serverChan: { enabled: 'boolean', sendKey: 'string' } },
+  },
+}
+export function validSettingsPatch(value: unknown, shape = patchShape): boolean {
+  return !!value && typeof value === 'object' && !Array.isArray(value) && Object.entries(value).every(([key, item]) => {
+    if (!Object.hasOwn(shape, key)) return false
+    const rule = shape[key]!
+    if (typeof rule === 'string') return typeof item === rule
+    if (Array.isArray(rule)) return Array.isArray(item) && item.length <= 100 && item.every(row =>
+      validSettingsPatch(row, rule[0]) && Object.keys(rule[0]).every(field => Object.hasOwn(row, field)))
+    return validSettingsPatch(item, rule as PatchShape)
+  })
 }
 
 export async function settingsRoutes(app: FastifyInstance): Promise<void> {
-  app.get('/api/v1/settings', async () => safeView())
+  app.get<{ Querystring: { pathFormat?: string } }>('/api/v1/settings', async (req, reply) => {
+    if (req.query.pathFormat !== 'absolute') return safeView()
+    reply.header('Cache-Control', 'no-store')
+    if (!canViewApiRecords(req)) return reply.code(403).send({ error: '请在网页登录后查看完整目录路径' })
+    return safeView(true)
+  })
 
   app.patch<{ Body: SettingsPatch }>('/api/v1/settings', async (req, reply) => {
-    const body = req.body ?? {}
+    const body = req.body
+    if (!validSettingsPatch(body)) return reply.code(400).send({ error: '设置包含不支持的字段或值类型' })
+    const paths = [body.download?.dir, body.scrape?.targetDir, body.scrape?.targetDirs, body.scrape?.defaultTargetId,
+      body.scrape?.libraryRemoteDir, body.scrape?.libraryLocalDir, body.scrape?.libraryMappings]
+    if (paths.some(p => p != null) && !canViewApiRecords(req)) {
+      return reply.code(403).send({ error: '请在网页登录后修改目录设置' })
+    }
+    const remoteDir = body.scrape?.libraryRemoteDir?.trim()
+    if (remoteDir != null && (remoteDir.length > 1024 || /[\x00-\x1f\\]/.test(remoteDir) || remoteDir.split('/').includes('..'))) {
+      return reply.code(400).send({ error: '请输入有效的 Navidrome 曲库路径前缀' })
+    }
+    if (body.scrape && remoteDir != null) body.scrape.libraryRemoteDir = remoteDir
     // 校验若干关键字段
     if (body.download?.concurrency != null) {
       const c = Number(body.download.concurrency)
@@ -102,16 +164,33 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
     if (body.smokeTest?.alert?.bark && body.smokeTest.alert.bark.deviceKey === '') delete body.smokeTest.alert.bark.deviceKey
     if (body.smokeTest?.alert?.serverChan && body.smokeTest.alert.serverChan.sendKey === '') delete body.smokeTest.alert.serverChan.sendKey
 
-    patchConfig(body as Parameters<typeof patchConfig>[0])
+    try {
+      if (body.download?.dir !== undefined) body.download.dir = await resolveDataSubdirectory(body.download.dir)
+      if (body.scrape?.targetDir !== undefined) body.scrape.targetDir = await resolveDataSubdirectory(body.scrape.targetDir)
+      if (body.scrape?.libraryLocalDir !== undefined) body.scrape.libraryLocalDir = await resolveDataSubdirectory(body.scrape.libraryLocalDir)
+      if (body.scrape?.targetDirs !== undefined) {
+        body.scrape.targetDirs = await Promise.all(body.scrape.targetDirs.map(async ({ id, name, dir }) => ({ id, name, dir: await resolveDataSubdirectory(dir) })))
+      }
+      if (body.scrape?.libraryMappings !== undefined) {
+        body.scrape.libraryMappings = await Promise.all(body.scrape.libraryMappings.map(async ({ remoteDir, localDir }) => ({ remoteDir, localDir: await resolveDataSubdirectory(localDir) })))
+      }
+      patchConfig(body as Parameters<typeof patchConfig>[0])
+    } catch (err) {
+      if (err instanceof DataPathError) return reply.code(400).send({ error: err.message })
+      req.log.error({ code: (err as NodeJS.ErrnoException)?.code }, 'cannot save settings')
+      return reply.code(500).send({ error: '无法保存配置，请检查配置目录的写入权限' })
+    }
     // 并发变化即时生效
     if (body.download?.concurrency != null) downloadQueue.setConcurrency(config.download.concurrency)
+    if (body.download?.dir !== undefined && config.download.dir) downloadQueue.resumePending()
     if (body.smokeTest?.cron != null || body.smokeTest?.enabled != null) rescheduleSmoke()
     return safeView()
   })
 
   // 随机生成一个新的 API Key：存盘并「仅此一次」在响应里返回明文。
   // 之后任何 GET /settings 都只能看到 apiKeySet=true，拿不到明文。
-  app.post('/api/v1/settings/apikey/generate', async () => {
+  app.post('/api/v1/settings/apikey/generate', async (_req, reply) => {
+    reply.header('Cache-Control', 'no-store')
     // 32 字节 → 43 位 base64url，足够强；前缀 ro_ 方便识别
     const key = 'ro_' + crypto.randomBytes(32).toString('base64url')
     patchConfig({ auth: { apiKey: key } })

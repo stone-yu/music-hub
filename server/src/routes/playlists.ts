@@ -12,6 +12,7 @@
 import type { FastifyInstance } from 'fastify'
 import { playlistStore } from '../core/db/playlists.js'
 import { downloadQueue } from '../core/download/queue.js'
+import { allowDownload, resolveDownloadTarget } from './download.js'
 import { isPlatform, ALL_PLATFORMS } from '../core/search/index.js'
 import type { MusicInfo } from '../core/adapters/common.js'
 import type { Quality } from '../core/source-engine/lx-env.js'
@@ -75,17 +76,19 @@ export async function playlistRoutes(app: FastifyInstance): Promise<void> {
   })
 
   // 整单批量下载：把歌单里所有歌曲入队
-  app.post<{ Params: { id: string }; Body: { quality?: Quality } }>('/api/v1/playlists/:id/download', async (req, reply) => {
+  app.post<{ Params: { id: string }; Body: { quality?: Quality; scrapeTargetId?: string } }>('/api/v1/playlists/:id/download', async (req, reply) => {
     if (!playlistStore.get(req.params.id)) return reply.code(404).send({ error: 'playlist not found' })
     const quality = req.body?.quality ?? 'flac'
     if (!VALID_QUALITIES.includes(quality)) return reply.code(400).send({ error: 'invalid quality', valid: VALID_QUALITIES })
     const items = playlistStore.items(req.params.id)
     if (!items.length) return reply.code(400).send({ error: 'playlist is empty' })
+    const scrapeTargetSnapshot = await resolveDownloadTarget(reply, req.body?.scrapeTargetId)
+    if (scrapeTargetSnapshot === undefined || !await allowDownload(reply)) return reply
     const accepted: { id: string; name: string }[] = []
     for (const it of items) {
       const musicInfo = JSON.parse(it.music_info) as MusicInfo
       if (!isPlatform(it.platform)) continue
-      const id = downloadQueue.enqueue({ platform: it.platform, musicInfo, quality })
+      const id = downloadQueue.enqueue({ platform: it.platform, musicInfo, quality, scrapeTargetSnapshot })
       accepted.push({ id, name: it.name })
     }
     return reply.code(201).send({ acceptedCount: accepted.length, accepted })

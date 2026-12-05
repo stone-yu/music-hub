@@ -12,6 +12,7 @@ Ro 的完整 HTTP API 参考。所有接口以 `/api/v1` 为前缀，返回 `app
 ## 目录
 
 - [鉴权](#鉴权)
+- [客户端接入（APPKEY）](#客户端接入appkey)
 - [1. 认证 Auth](#1-认证-auth)
 - [2. 搜索 Search](#2-搜索-search)
 - [3. 下载与任务 Download / Tasks](#3-下载与任务-download--tasks)
@@ -34,7 +35,7 @@ Ro 的完整 HTTP API 参考。所有接口以 `/api/v1` 为前缀，返回 `app
 
 ### 方式 B：API Key（脚本/程序调用，推荐）
 
-在 Web 设置页生成 API Key（或调 `POST /api/v1/settings/apikey/generate`），然后在请求头带上，二选一：
+在 Web 左侧「系统API → APPKEY」生成 API Key（或调 `POST /api/v1/settings/apikey/generate`），然后在请求头带上，二选一：
 
 ```
 X-API-Key: ro_xxxxxxxxxxxxxxxx
@@ -48,7 +49,30 @@ Authorization: Bearer ro_xxxxxxxxxxxxxxxx
 
 **未授权行为**：`/api/*` 返回 `401 JSON`；其它路径 `302` 跳转 `/login.html`。
 
-> `auth.enabled: false` 时全部放行，适合纯内网可信环境。
+Web「系统API」下可查看接口目录和调用记录。`GET /api/v1/api-console/endpoints` 返回常用接口；`GET /api/v1/api-console/calls` 在启用鉴权时仅接受网页会话，最多返回 200 条使用有效 API Key 鉴权且已结束的调用。记录仅在内存中保留，包含时间、方法、路由模板、状态码和耗时，不含密钥、实际路由参数、查询字符串或正文。
+
+> `auth.enabled: false` 会关闭通用鉴权，但 `/api/v1/client/*` 仍要求有效的 APPKEY。
+
+---
+
+## 客户端接入（APPKEY）
+
+客户端配置 **MusicHub 服务地址**（不是 Navidrome 地址）和 APPKEY。每次调用下表接口，在请求头传 `X-API-Key`；也支持 `Authorization: Bearer`。不使用 Web 登录 Cookie，且不要把密钥放在查询参数中。
+
+| 方法 | 接口 | 用途 |
+| --- | --- | --- |
+| GET | `/api/v1/client/connection` | 检查地址与 APPKEY，成功返回 `{ "ok": true, "service": "music-hub", "apiVersion": 1 }`，密钥缺失或错误返回 `401`。这不是 Navidrome 健康检查。 |
+| GET | `/api/v1/client/download-options` | 获取下载目录、默认音质、自动刮削开关、默认整理目录和可选目录。 |
+| GET | `/api/v1/client/sources` | 返回 `{sources:[...]}`，含音源 ID、名称、版本、作者、启用状态、运行状态、平台及可用音质；不下发音源脚本。 |
+| POST | `/api/v1/client/metadata/read` | JSON `{ "path": "歌手/专辑/歌曲.flac" }`。按 Navidrome 的原始路径读取映射文件的元数据。 |
+| PATCH | `/api/v1/client/metadata` | JSON `{ "path": "歌手/专辑/歌曲.flac", "fingerprint": "读取返回的值", "tags": { "title": "新标题" } }`。只修改明确提供的字段。 |
+| POST | `/api/v1/client/download` | JSON `{platform,musicInfo}`，`musicInfo` 用完整的搜索结果对象。直接入队，返回 `201` 与 `{id,status:"pending"}`。 |
+
+**下载选项：** `download` 包含 `configured`、`path`（未配置为 `null`）、`defaultQuality`；`scrape` 包含 `enabled`、`autoOnDownload`、`targets` 与 `defaultTarget`。目录项为 `{id,name,path}`，其中 `path` 相对于服务端数据目录，不是客户端可访问的路径。旧版默认目录可能 `id:null`，无需传 ID。若无默认目录，`defaultTarget` 为 `null`。
+
+**元数据：** 请求传 Navidrome `getSong` 返回的原始 `path`（绝对或相对均可，按原值传），不是客户端路径，也不是服务端本地文件路径。服务端按最具体的已配置映射查找文件；不会遍历曲库或验证 Navidrome 索引成员关系。响应的 `path` 是匹配目录内的相对路径，`localDisplayPath` 相对于数据目录，客户端应保留原始路径供保存调用。先读后写；文件或映射变化后需重新读取（`409`）。映射缺失、文件未命中或不安全时不写入。格式支持与 Web 相同：仅通过安全校验的 MP3/FLAC 可修改。写入成功后服务端请求刷新曲库。
+
+**下载：** 可选 `quality`、`primarySourceId`、`sourceIds`、`scrapeTargetId`。省略 `quality` 用服务端默认值；省略 `scrapeTargetId` 由服务端自动整理设置决定是否刮削。传目录 ID 显式选择，传 `""` 仅下载。客户端不用传本地路径或下载直链。用 `GET /api/v1/tasks/:id` 追踪任务执行，`201` 不代表已经下载完成。
 
 ---
 
@@ -232,7 +256,7 @@ curl -b cookie.txt -X POST http://127.0.0.1:23330/api/v1/download \
   "error": null
 }
 ```
-换源成功时 `status` 可能为 `completed_with_warnings`，`actualSource` 记为实际命中音源。
+换源成功时 `status` 可能为 `completed_with_warnings`，`actualSource` 保留实际命中音源 ID。列表和详情另提供 `actualSourceName`、`actualQuality`、`imageUrl`、`scrapeTarget`（提交时选定的目录）和 `scrapeDirectory`（实际整理目录或计划目录）。`status` 仍是下载状态；用 `phases.download`、`phases.organize`、`phases.scan` 区分下载、整理和扫描。每阶段包含 `state`、`progress`（未知时为 `null`）和 `reason`（没有说明时为 `null`）。`phases.organize.tagging` 单独记录文件标签写入结果。历史任务缺少扫描确认时显示 `unknown`，不等同于扫描失败。
 
 **错误 404**：`{ "error": "task not found" }`
 
@@ -303,7 +327,7 @@ curl -b cookie.txt -X POST http://127.0.0.1:23330/api/v1/sources/upload \
 
 ### GET /api/v1/settings
 
-返回脱敏配置视图。
+返回脱敏配置视图，默认目录路径相对于 `DATA_DIR`。网页会话可请求 `GET /api/v1/settings?pathFormat=absolute`，返回完整本地目录路径及 `dataRoot`。
 
 ```json
 {
@@ -316,7 +340,9 @@ curl -b cookie.txt -X POST http://127.0.0.1:23330/api/v1/sources/upload \
 
 ### PATCH /api/v1/settings
 
-局部更新配置（下载 / 冒烟测试 / 告警）。只传要改的字段。
+局部更新配置（下载 / 刮削 / 冒烟测试 / 告警）。只传要改的字段，修改目录需要网页会话。`download.dir` 留空即停用下载。`scrape.targetDirs` 是整理目录列表 `[{id,name,dir}]`，`scrape.defaultTargetId` 指定默认项；`scrape.libraryMappings` 是映射列表 `[{remoteDir,localDir}]`，多个匹配时使用最具体的路径前缀。`dir`、`localDir` 均为 `DATA_DIR` 下的子目录。旧 `targetDir`、`libraryRemoteDir` 和 `libraryLocalDir` 仍兼容。
+
+提交单曲、批量或歌单下载时，可以在请求体顶层传 `scrapeTargetId`：传有效 ID 为这一批任务指定整理目录，传 `""` 仅下载，省略则沿用服务器设置。服务器为新任务保存当时选定的目录。
 
 **校验规则**：
 - `download.concurrency`：1–10 整数
@@ -345,6 +371,13 @@ curl -b cookie.txt -X PATCH http://127.0.0.1:23330/api/v1/settings \
 ### POST /api/v1/settings/notify/test
 
 发送测试告警（Bark / Server酱，按 config 配置的渠道）。请求体可选 `{ "title": "...", "body": "..." }`。响应 `{ "results": [...] }`。
+
+### 曲库连接与单曲刮削
+
+- `GET /api/v1/library/settings` 返回 Navidrome 地址、账号和 `passwordSet`，不回传密码。`POST /api/v1/library/settings/test` 测试候选配置，`PATCH /api/v1/library/settings` 验证成功后保存并切换连接。提交 `{ "url": "...", "user": "...", "password": "..." }`，空值保留原值；启用鉴权时仅网页会话可用。
+- `GET /api/v1/local-tracks/:id/path` 返回 Navidrome 原始曲库路径 `navidromePath`（未提供时为 `null`），不依赖本地映射。
+- `GET /api/v1/local-tracks/:id` 按 Navidrome 歌曲 ID 读取映射文件的标签、媒体属性、相对路径与 `fingerprint`。`localDisplayPath` 相对于 `DATA_DIR`，`path` 相对于匹配的本地映射根目录。
+- `PATCH /api/v1/local-tracks/:id/metadata` 提交 `{ "fingerprint": "<读取返回值>", "tags": { "title": "新标题" } }`。只写提交的标签；文件变化返回 `409`。目前仅支持安全校验通过的 MP3 / FLAC 写回，其他格式可读取（以 FFmpeg 支持为准）。不用传本地绝对路径，也不会移动文件。
 
 ---
 

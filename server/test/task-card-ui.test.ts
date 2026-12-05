@@ -1,0 +1,40 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import vm from 'node:vm'
+
+const source = readFileSync(new URL('../../web/app.js', import.meta.url), 'utf8')
+const context = vm.createContext({ escapeHtml: (value: unknown) => String(value).replace(/</g, '&lt;').replace(/"/g, '&quot;'), coverHtml: (url: string) => url, statusLabel: (status: string) => status })
+vm.runInContext(source.slice(source.indexOf('function taskCategory'), source.indexOf('function renderTasksInto')), context)
+const render = vm.runInContext('taskCardHtml', context)
+const category = vm.runInContext('taskCategory', context)
+const track = { id: 'track-1', name: '歌曲', singer: '歌手', requestedQuality: '320k' }
+
+test('task card reports real download progress and source without guessing either', () => {
+  const pending = { ...track, status: 'active', phases: { download: { state: 'active', progress: null } } }
+  const loading = render(pending)
+  assert.match(loading, /<progress[^>]*max="100"><\/progress>/)
+  assert.match(loading, /等待确认音源.*320 kbps（请求）/)
+  const transferring = render({ ...pending, actualSourceName: '六音音源', actualQuality: 'flac', imageUrl: 'https://example.test/song.jpg', phases: { download: { state: 'active', progress: 72 } } })
+  assert.match(transferring, /value="72"><\/progress><span>72%/)
+  assert.match(transferring, /六音音源 · 无损 FLAC/)
+  assert.match(transferring, /https:\/\/example\.test\/song\.jpg/)
+})
+
+test('task card distinguishes organization, tag writing and scan states', () => {
+  const task = { ...track, status: 'completed', scrapeDirectory: '/app/data/scraped', phases: {
+    download: { state: 'completed' },
+    organize: { state: 'completed', tagging: { state: 'completed' } },
+    scan: { state: 'active' },
+  } }
+  assert.equal(category(task), 'active')
+  const html = render(task)
+  assert.match(html, /整理目录：\/app\/data\/scraped/)
+  assert.match(html, /is-completed[^>]*>.*整理 \/ 标签<small>已完成/)
+  assert.match(html, /is-active[^>]*>.*曲库扫描<small>进行中/)
+  assert.match(html, /文件标签：已写入/)
+  const failed = { ...task, phases: { ...task.phases, scan: { state: 'failed', reason: '扫描连接失败' } } }
+  assert.equal(category(failed), 'failed')
+  assert.match(render(failed), /扫描连接失败/)
+  assert.match(render({ ...track, status: 'completed', scrapeTargetMode: 'none', phases: { organize: { state: 'skipped' } } }), /仅下载，不整理/)
+})
