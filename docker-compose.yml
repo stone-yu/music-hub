@@ -7,14 +7,8 @@ services:
       - "4733:23330"
     environment:
       TZ: Asia/Shanghai
-      RO_CONFIG_DIR: /app/config
-      RO_DATA_DIR: /app/data
-      # Navidrome 环境变量仅作未保存 YAML 字段的后备值；也可以在网页保存连接。
-      NAVIDROME_URL: "${NAVIDROME_URL:-}"
-      NAVIDROME_USER: "${NAVIDROME_USER:-}"
-      NAVIDROME_PASS: "${NAVIDROME_PASS:-}"
       LOGIN_PASSWORD: "${LOGIN_PASSWORD:-}"
     volumes:
-      - "${MUSIC_HUB_CONFIG_DIR:-./config}:/app/config"
       - "${MUSIC_HUB_DATA_DIR:-./data}:/app/data"
+      - "${MUSIC_HUB_MUSIC_DIR:-./music}:/app/music"
     mem_limit: 512m

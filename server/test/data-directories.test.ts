@@ -51,7 +51,7 @@ test('config and mounted data directories', async (t) => {
   process.env.NAVIDROME_USER = 'env-user'
   process.env.NAVIDROME_PASS = 'password-from-env'
 
-  const { config, DATA_DIR, loadConfig, patchConfig, resolveDataSubdirectory, resolveFileInDirectory } = await import('../src/core/config.js')
+  const { config, DATA_DIR, loadConfig, patchConfig, resolveMusicSubdirectory, resolveFileInDirectory } = await import('../src/core/config.js')
 
   await t.test('rebases known legacy data paths, without guessing a local library mapping', () => {
     assert.equal(DATA_DIR, dataDir)
@@ -60,7 +60,9 @@ test('config and mounted data directories', async (t) => {
     assert.equal(config.sources.dir, path.join(dataDir, 'sources'))
     assert.equal(config.scrape.libraryLocalDir, '')
     assert.equal(config.scrape.libraryRemoteDir, '')
-    assert.equal(config.navidrome.user, 'env-user')
+    assert.equal(config.navidrome.url, '')
+    assert.equal(config.navidrome.user, '')
+    assert.equal(config.navidrome.password, '')
   })
 
   await t.test('keeps blanks across saves/reloads, preserves omitted env secrets, and does not publish a failed patch', async () => {
@@ -71,8 +73,8 @@ test('config and mounted data directories', async (t) => {
     assert.equal(reloaded.scrape.libraryLocalDir, path.join(dataDir, 'data', 'music'))
     assert.equal(reloaded.scrape.libraryRemoteDir, '/music')
     assert.equal(reloaded.navidrome.url, 'http://saved:4533/')
-    assert.equal(reloaded.navidrome.user, 'env-user')
-    assert.equal(reloaded.navidrome.password, 'password-from-env')
+    assert.equal(reloaded.navidrome.user, '')
+    assert.equal(reloaded.navidrome.password, '')
     const raw = await fs.readFile(configPath, 'utf8')
     assert.doesNotMatch(raw, /login-secret-from-env|api-key-from-env|password-from-env|env-user/)
     const backup = `${configPath}.backup`
@@ -118,13 +120,13 @@ test('config and mounted data directories', async (t) => {
     await fs.symlink(outside, path.join(dataDir, 'linked-directory'), 'dir')
     await fs.symlink(path.join(outside, 'outside.mp3'), path.join(downloads, 'linked.mp3'), 'file')
     await fs.symlink(path.join(outside, 'absent.mp3'), path.join(downloads, 'dangling.mp3'), 'file')
-    assert.equal(await resolveDataSubdirectory('   '), '')
-    assert.equal(await resolveDataSubdirectory('fresh/inner'), path.join(dataDir, 'fresh', 'inner'))
+    assert.equal(await resolveMusicSubdirectory('   '), '')
+    assert.equal(await resolveMusicSubdirectory('fresh/inner'), path.join(dataDir, 'fresh', 'inner'))
     await assert.rejects(fs.stat(path.join(dataDir, 'fresh')))
-    await resolveDataSubdirectory('fresh/inner', { create: true })
+    await resolveMusicSubdirectory('fresh/inner', { create: true })
     assert.equal((await fs.stat(path.join(dataDir, 'fresh', 'inner'))).isDirectory(), true)
     for (const entry of [dataDir, '.', '../outside', 'downloads/../sources', path.join(sandbox, 'data-other'), 'linked-directory/nested', 'downloads/track.mp3']) {
-      await assert.rejects(resolveDataSubdirectory(entry, { create: true }))
+      await assert.rejects(resolveMusicSubdirectory(entry, { create: true }))
     }
     assert.equal(await resolveFileInDirectory(downloads, 'track.mp3'), path.join(downloads, 'track.mp3'))
     for (const entry of ['linked.mp3', 'dangling.mp3', '../outside/outside.mp3', path.join(outside, 'outside.mp3')]) {

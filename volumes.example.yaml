@@ -1,0 +1,6 @@
+# 本地启动：复制为项目根目录的 volumes.yaml，再修改下面两个路径。
+# 可以填写绝对路径，也可以填写相对本文件所在目录的路径。
+# 数据目录下保存 config/config.yaml、db/、sources/ 和曲库缓存。
+dataDir: ./data
+# 下载、下载后整理和曲库刮削的本地映射目录都要位于此目录下。
+musicDir: ./music

@@ -12,7 +12,7 @@ import { pipeline } from 'node:stream/promises'
 import needle from 'needle'
 import sharp from 'sharp'
 import NodeID3 from 'node-id3'
-import { config, resolveDataSubdirectory, resolveFileInDirectory } from '../config.js'
+import { config, resolveMusicSubdirectory, resolveFileInDirectory } from '../config.js'
 import { logger } from '../logger.js'
 import type { MusicInfo } from '../adapters/common.js'
 import type { Quality } from '../source-engine/lx-env.js'
@@ -55,7 +55,7 @@ export async function requireDownloadDirectory(create = false): Promise<string> 
   const configured = config.download.dir
   if (!configured) throw new DownloadDirectoryError('未配置下载目录，请先在设置中配置')
   try {
-    const directory = await resolveDataSubdirectory(configured, { create })
+    const directory = await resolveMusicSubdirectory(configured, { create })
     if (!directory || configured !== config.download.dir) throw new Error('download directory changed')
     return directory
   } catch {

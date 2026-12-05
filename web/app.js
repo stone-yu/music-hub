@@ -1955,10 +1955,10 @@ async function loadSettingsOriginal() {
 function renderSettings(s) {
   const d = s.download, sm = s.smokeTest, bark = sm.alert.bark, sc = sm.alert.serverChan
   const sc2 = s.scrape || { enabled: false, autoOnDownload: false, targetDir: '' }
-  const dataRoot = s.dataRoot || '/app/data'
-  const separator = dataRoot.includes('\\') ? '\\' : '/'
-  const directoryExample = (...parts) => [dataRoot.replace(/[\\/]+$/, ''), ...parts].join(separator)
-  const safeRoot = escapeHtml(dataRoot)
+  const musicRoot = s.musicRoot || s.dataRoot || '/app/music'
+  const separator = musicRoot.includes('\\') ? '\\' : '/'
+  const directoryExample = (...parts) => [musicRoot.replace(/[\\/]+$/, ''), ...parts].join(separator)
+  const safeRoot = escapeHtml(musicRoot)
   const qOpt = (v) => ['flac24bit', 'flac', '320k', '128k'].map((q) => `<option value="${q}" ${q === v ? 'selected' : ''}>${q}</option>`).join('')
   $('#settings-general').innerHTML = `
     <div id="shelf-preferences" class="set-card" data-settings-for="general"></div>

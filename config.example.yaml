@@ -8,7 +8,7 @@ auth:
     username: admin
     password: "" # 首次启动请设置此值或传入 LOGIN_PASSWORD。
 download:
-  # 相对于数据根目录；留空则禁用下载，例如 downloads。
+  # 相对于音乐根目录（Docker: /app/music）；留空则禁用下载，例如 downloads。
   dir: ""
   concurrency: 3
   defaultQuality: flac
@@ -17,7 +17,7 @@ download:
   embedLyric: true
   coverSize: 500
 sources:
-  dir: data/sources
+  dir: "" # 默认使用数据根目录下的 sources；Docker 无需单独挂载。
   hotReload: true
 rateLimit:
   enabled: true
@@ -51,10 +51,10 @@ scrape:
   targetDirs: []
   defaultTargetId: ""
   targetDir: ""
-  # 列表的 localDir 为 data 下的子目录；相对的 Navidrome 路径前缀可用 .
+  # localDir 为音乐根目录下的子目录；相对的 Navidrome 路径前缀可用 .
   # 未配置 libraryMappings 时兼容旧版的 libraryRemoteDir/libraryLocalDir；[] 清空映射。
   # libraryMappings:
-  #   - { remoteDir: /music, localDir: data/music }
-  #   - { remoteDir: /music/live, localDir: data/concerts }
+  #   - { remoteDir: /music, localDir: library }
+  #   - { remoteDir: /music/live, localDir: concerts }
   libraryRemoteDir: ""
   libraryLocalDir: ""

@@ -1,7 +1,7 @@
 /** Move downloaded music into targetDir/artist/album without overwriting another file. */
 import fs from 'node:fs'
 import path from 'node:path'
-import { config, resolveDataSubdirectory, resolveFileInDirectory } from '../config.js'
+import { config, resolveMusicSubdirectory, resolveFileInDirectory } from '../config.js'
 
 export class OrganizeDirectoryError extends Error {
   readonly statusCode = 409
@@ -15,7 +15,7 @@ export function defaultOrganizeDirectory(settings = config.scrape): string {
 export async function requireOrganizeTarget(configuredDir = defaultOrganizeDirectory()): Promise<string> {
   if (!configuredDir.trim()) throw new OrganizeDirectoryError('未配置刮削整理目录，请先在设置中配置')
   try {
-    return await resolveDataSubdirectory(configuredDir)
+    return await resolveMusicSubdirectory(configuredDir)
   } catch {
     throw new OrganizeDirectoryError('刮削整理目录不可用，请检查设置')
   }
@@ -48,7 +48,7 @@ export async function organizeFile(
   const sourceDir = config.download.dir
   const target = await requireOrganizeTarget(targetDir)
   const parsed = path.parse(buildTargetPath(source, name, singer, album, target))
-  const targetFileDir = await resolveDataSubdirectory(parsed.dir, { create: true })
+  const targetFileDir = await resolveMusicSubdirectory(parsed.dir, { create: true })
 
   for (let index = 0; ; index++) {
     const filename = `${parsed.name}${index ? `_${index}` : ''}${parsed.ext}`

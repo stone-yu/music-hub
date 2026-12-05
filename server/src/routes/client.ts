@@ -1,6 +1,6 @@
 import path from 'node:path'
 import type { FastifyInstance } from 'fastify'
-import { config, DATA_DIR } from '../core/config.js'
+import { config, MUSIC_DIR } from '../core/config.js'
 import { requireApiKey } from './auth.js'
 import { enqueueDownload } from './download.js'
 import { listClientSources } from './sources.js'
@@ -14,11 +14,11 @@ export async function clientRoutes(app: FastifyInstance): Promise<void> {
 
   app.get('/api/v1/client/download-options', async () => {
     const { download, scrape } = config
-    const targets = (scrape.targetDirs ?? []).map(({ id, name, dir }) => ({ id, name, path: path.relative(DATA_DIR, dir) }))
+    const targets = (scrape.targetDirs ?? []).map(({ id, name, dir }) => ({ id, name, path: path.relative(MUSIC_DIR, dir) }))
     const defaultTarget = targets.find(({ id }) => id === scrape.defaultTargetId)
-      ?? (scrape.targetDir ? { id: null, name: '默认目录', path: path.relative(DATA_DIR, scrape.targetDir) } : null)
+      ?? (scrape.targetDir ? { id: null, name: '默认目录', path: path.relative(MUSIC_DIR, scrape.targetDir) } : null)
     return {
-      download: { configured: !!download.dir, path: download.dir ? path.relative(DATA_DIR, download.dir) : null, defaultQuality: download.defaultQuality },
+      download: { configured: !!download.dir, path: download.dir ? path.relative(MUSIC_DIR, download.dir) : null, defaultQuality: download.defaultQuality },
       scrape: { enabled: scrape.enabled, autoOnDownload: scrape.autoOnDownload, defaultTarget, targets },
     }
   })

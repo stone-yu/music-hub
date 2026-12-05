@@ -9,7 +9,7 @@
 import crypto from 'node:crypto'
 import path from 'node:path'
 import type { FastifyInstance } from 'fastify'
-import { config, patchConfig, DATA_DIR, resolveDataSubdirectory, DataPathError, type LibraryMapping, type ScrapeTarget } from '../core/config.js'
+import { config, patchConfig, MUSIC_DIR, resolveMusicSubdirectory, DataPathError, type LibraryMapping, type ScrapeTarget } from '../core/config.js'
 import { canViewApiRecords } from './auth.js'
 import { notify } from '../core/notify/index.js'
 import { downloadQueue } from '../core/download/queue.js'
@@ -19,9 +19,9 @@ const QUALITIES = ['flac24bit', 'flac', '320k', '128k']
 
 /** 脱敏后的配置视图（不含密钥明文） */
 function safeView(absolutePaths = false) {
-  const displayPath = (directory: string) => !directory || absolutePaths ? directory : path.relative(DATA_DIR, directory)
+  const displayPath = (directory: string) => !directory || absolutePaths ? directory : path.relative(MUSIC_DIR, directory)
   return {
-    ...(absolutePaths ? { dataRoot: DATA_DIR } : {}),
+    ...(absolutePaths ? { musicRoot: MUSIC_DIR, dataRoot: MUSIC_DIR } : {}),
     auth: {
       // 只回传是否已设置 API Key，绝不回传明文（明文仅在生成的那一次响应里出现）
       apiKeySet: !!config.auth.apiKey,
@@ -165,14 +165,14 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
     if (body.smokeTest?.alert?.serverChan && body.smokeTest.alert.serverChan.sendKey === '') delete body.smokeTest.alert.serverChan.sendKey
 
     try {
-      if (body.download?.dir !== undefined) body.download.dir = await resolveDataSubdirectory(body.download.dir)
-      if (body.scrape?.targetDir !== undefined) body.scrape.targetDir = await resolveDataSubdirectory(body.scrape.targetDir)
-      if (body.scrape?.libraryLocalDir !== undefined) body.scrape.libraryLocalDir = await resolveDataSubdirectory(body.scrape.libraryLocalDir)
+      if (body.download?.dir !== undefined) body.download.dir = await resolveMusicSubdirectory(body.download.dir)
+      if (body.scrape?.targetDir !== undefined) body.scrape.targetDir = await resolveMusicSubdirectory(body.scrape.targetDir)
+      if (body.scrape?.libraryLocalDir !== undefined) body.scrape.libraryLocalDir = await resolveMusicSubdirectory(body.scrape.libraryLocalDir)
       if (body.scrape?.targetDirs !== undefined) {
-        body.scrape.targetDirs = await Promise.all(body.scrape.targetDirs.map(async ({ id, name, dir }) => ({ id, name, dir: await resolveDataSubdirectory(dir) })))
+        body.scrape.targetDirs = await Promise.all(body.scrape.targetDirs.map(async ({ id, name, dir }) => ({ id, name, dir: await resolveMusicSubdirectory(dir) })))
       }
       if (body.scrape?.libraryMappings !== undefined) {
-        body.scrape.libraryMappings = await Promise.all(body.scrape.libraryMappings.map(async ({ remoteDir, localDir }) => ({ remoteDir, localDir: await resolveDataSubdirectory(localDir) })))
+        body.scrape.libraryMappings = await Promise.all(body.scrape.libraryMappings.map(async ({ remoteDir, localDir }) => ({ remoteDir, localDir: await resolveMusicSubdirectory(localDir) })))
       }
       patchConfig(body as Parameters<typeof patchConfig>[0])
     } catch (err) {

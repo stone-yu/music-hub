@@ -42,8 +42,9 @@ ENV NODE_ENV=production \
     TZ=Asia/Shanghai \
     RO_SERVER_HOST=0.0.0.0 \
     RO_SERVER_PORT=23330 \
-    RO_CONFIG_DIR=/app/config \
-    RO_DATA_DIR=/app/data
+    RO_CONFIG_DIR=/app/data/config \
+    RO_DATA_DIR=/app/data \
+    RO_MUSIC_DIR=/app/music
 
 WORKDIR /app/server
 
@@ -57,7 +58,7 @@ COPY web /app/web
 
 # Keep the fallback template outside the config mount so an empty bind mount can start.
 COPY config.example.yaml /app/config.example.yaml
-RUN mkdir -p /app/config /app/data
+RUN mkdir -p /app/data/config /app/data/db /app/data/sources /app/music
 
 EXPOSE 23330
 

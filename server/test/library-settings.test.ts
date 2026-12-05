@@ -13,7 +13,7 @@ import type { NavidromeSong } from '../src/core/navidrome/client.js'
 const endpoint = '/api/v1/library/settings'
 const oldUrl = 'http://initial.test:4533/music'
 const newUrl = 'http://replacement.test:4533/navidrome'
-const oldPassword = 'sample env password'
+const oldPassword = 'sample saved password'
 const newPassword = 'sample replacement password'
 
 function song(id: string): NavidromeSong {
@@ -33,9 +33,6 @@ test('library settings validate live candidates and isolate connection changes',
   const env = {
     CONFIG_PATH: configPath,
     DATA_DIR: path.dirname(cachePath),
-    NAVIDROME_URL: oldUrl,
-    NAVIDROME_USER: 'env account',
-    NAVIDROME_PASS: oldPassword,
     RO_AUTH_APIKEY: 'api-test-key',
     LOGIN_PASSWORD: 'sample login password',
     RO_LOG_LEVEL: 'silent',
@@ -54,7 +51,7 @@ test('library settings validate live candidates and isolate connection changes',
   fs.writeFileSync(configPath, JSON.stringify({
     server: {}, auth: { enabled: true, webLogin: { username: 'browser' } },
     download: { dir: '' }, sources: { dir: '' }, log: {},
-    navidrome: { url: '', user: '', password: '', musicDir: '' },
+    navidrome: { url: oldUrl, user: 'saved account', password: oldPassword, musicDir: '' },
     scrape: { targetDir: '', libraryLocalDir: '' },
   }))
 
@@ -97,7 +94,7 @@ test('library settings validate live candidates and isolate connection changes',
   const headers = { cookie: (login.headers['set-cookie'] as string).split(';')[0] }
   const view = await app.inject({ url: endpoint, headers })
   assert.equal(view.headers['cache-control'], 'no-store')
-  assert.deepEqual(view.json(), { url: oldUrl, user: 'env account', urlSet: true, userSet: true, passwordSet: true })
+  assert.deepEqual(view.json(), { url: oldUrl, user: 'saved account', urlSet: true, userSet: true, passwordSet: true })
 
   const blocked = await app.inject({ method: 'POST', url: `${endpoint}/test`, headers, payload: { url: 'http:////user:secret@invalid.test' } })
   assert.equal(blocked.statusCode, 400)
@@ -114,7 +111,7 @@ test('library settings validate live candidates and isolate connection changes',
   assert.equal(fs.readFileSync(configPath, 'utf8'), configBefore)
   const ping = pings.at(-1)!
   assert.equal(ping.origin + ping.pathname, `${newUrl}/rest/stream`)
-  assert.equal(ping.searchParams.get('u'), 'env account')
+  assert.equal(ping.searchParams.get('u'), 'saved account')
   assert.equal(ping.searchParams.get('t'), crypto.createHash('md5').update(oldPassword + ping.searchParams.get('s')).digest('hex'))
   const failed = await app.inject({ method: 'PATCH', url: endpoint, headers, payload: { url: 'http://invalid.test', password: newPassword } })
   assert.equal(failed.statusCode, 502)
@@ -136,12 +133,12 @@ test('library settings validate live candidates and isolate connection changes',
 
   const saved = await app.inject({ method: 'PATCH', url: endpoint, headers, payload: { url: newUrl, user: '', password: newPassword } })
   assert.equal(saved.statusCode, 200)
-  assert.deepEqual(saved.json(), { url: newUrl, user: 'env account', urlSet: true, userSet: true, passwordSet: true })
+  assert.deepEqual(saved.json(), { url: newUrl, user: 'saved account', urlSet: true, userSet: true, passwordSet: true })
   assert.notEqual(clientModule.navidromeClient, initialClient)
   assert.equal(loadConfig().navidrome.url, newUrl)
   assert.equal(loadConfig().navidrome.password, newPassword)
-  assert.equal(loadConfig().navidrome.user, 'env account')
-  assert.equal(YAML.parse(fs.readFileSync(configPath, 'utf8')).navidrome.user, '')
+  assert.equal(loadConfig().navidrome.user, 'saved account')
+  assert.equal(YAML.parse(fs.readFileSync(configPath, 'utf8')).navidrome.user, 'saved account')
   assert.equal(outstandingOldRefresh.signal?.aborted, true)
   assert.equal(fs.existsSync(cachePath), false)
   assert.deepEqual(library.getSongs(), [])

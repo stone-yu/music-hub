@@ -25,63 +25,62 @@
 ### Docker Compose（推荐）
 
 ```bash
-mkdir -p config data
-# 可从 config.example.yaml 复制到 config/config.yaml，或使用内置默认值。
+mkdir -p data/config music
+# 可复制 config.example.yaml 到 data/config/config.yaml，或使用内置默认值。
 export LOGIN_PASSWORD='请换成自己的登录密码'
 docker compose up -d
 ```
 
-访问 `http://服务器IP:4733`，用 `LOGIN_PASSWORD`（或配置文件中的密码）登录，然后在网页设置 Navidrome 和所需目录。Compose 只挂载 `config` 和 `data` 两个整目录；可通过 `MUSIC_HUB_CONFIG_DIR` 和 `MUSIC_HUB_DATA_DIR` 指定其他宿主机目录。
+访问 `http://服务器IP:4733`，登录后在「系统设置 → 曲库」填写 Navidrome 地址、用户名和密码。Navidrome 不再读取环境变量。
+
+| 宿主机目录（默认） | 容器挂载 | 用途 |
+| --- | --- | --- |
+| `./data`（`MUSIC_HUB_DATA_DIR`） | `/app/data` | `config/config.yaml`、`db/ro.db`、`sources/` 和曲库缓存。不需要再单独挂载子目录。 |
+| `./music`（`MUSIC_HUB_MUSIC_DIR`） | `/app/music` | 下载、下载后刮削整理，以及曲库刮削映射使用的实际音乐文件。 |
 
 ### Docker
 
 ```bash
+mkdir -p data/config music
 docker run -d --name music-hub \
   -p 4733:23330 \
-  -e NAVIDROME_URL="http://your-navidrome:4533/" \
-  -e NAVIDROME_USER="your-username" \
-  -e NAVIDROME_PASS="your-password" \
-  -e LOGIN_PASSWORD="your-login-password" \
-  -e RO_CONFIG_DIR=/app/config \
-  -e RO_DATA_DIR=/app/data \
-  -v "$PWD/config:/app/config" \
+  -e LOGIN_PASSWORD='请换成自己的登录密码' \
   -v "$PWD/data:/app/data" \
+  -v "$PWD/music:/app/music" \
   ghcr.io/stone-yu/music-hub:latest
 ```
 
 ---
 
+### 本地启动（不用 Docker）
+
+安装 Node.js 20+ 和 FFmpeg 后，在项目根目录执行：
+
+```bash
+cp volumes.example.yaml volumes.yaml
+# 编辑 volumes.yaml，设置 dataDir 和 musicDir。
+npm --prefix server ci
+npm --prefix server run dev
+```
+
+[目录配置示例](volumes.example.yaml)中，`dataDir` 是配置、SQLite 和音源目录的根；`musicDir` 是下载、整理和曲库刮削的本地音乐根。两项都支持绝对路径，或相对于该 YAML 所在位置的路径。也可通过 `RO_VOLUMES_FILE` 指定其他配置文件。
+
+启用该文件后，应用配置默认读取所选数据目录下的 `config/config.yaml`。已有本地配置请先复制到新位置；也可用 `CONFIG_PATH` 保留原配置位置。新安装请复制模板并设置登录密码，或通过 `LOGIN_PASSWORD` 提供密码。修改目录后需重启，应用不会搬动文件。不建该文件时，保留旧本地布局（项目下的配置目录与数据目录，音乐也在数据目录下）。Docker 的挂载配置不受本地文件影响。
+
 ## 配置
 
-可以用网页设置、配置文件和环境变量。Navidrome 已保存的非空字段优先，环境变量只补充未配置的字段；登录密码仍以 `LOGIN_PASSWORD` 为准。
+Docker 默认读取 `/app/data/config/config.yaml`。首次启动若没有配置文件，需提供 `LOGIN_PASSWORD`；首次保存设置会自动生成配置文件。`LOGIN_PASSWORD` 不会保存到 YAML；也可在配置文件中设置 `auth.webLogin.password`。`CONFIG_PATH` 或 `RO_CONFIG` 可指定已有配置文件。
 
-### 环境变量
-
-| 变量 | 说明 |
-|------|------|
-| `NAVIDROME_URL` | Navidrome 地址 |
-| `NAVIDROME_USER` | Navidrome 用户名 |
-| `NAVIDROME_PASS` | Navidrome 密码 |
-| `LOGIN_PASSWORD` | Web 登录密码 |
-| `RO_CONFIG_DIR` | 容器内配置目录，默认 `/app/config`；应挂载整个目录，配置保存会原子替换 `config.yaml` |
-| `RO_DATA_DIR` | 容器内数据根目录，默认 `/app/data`；应挂载整个目录 |
-| `TZ` | 时区（默认 Asia/Shanghai） |
-
-### config.yaml
-
-默认读取 `RO_CONFIG_DIR/config.yaml`。Docker 首次启动时若没有此文件，必须提供 `LOGIN_PASSWORD` 才能使用内置模板启动；首次保存设置会生成该文件。不要移除仍在使用的 `LOGIN_PASSWORD`，它不会被写入 YAML。也可以在挂载的配置中自行设置 `auth.webLogin.password`。旧部署可继续使用 `CONFIG_PATH` 或 `RO_CONFIG` 指定配置文件，但仍需要挂载它的父目录才能在网页保存。
-
-网页设置中，下载目录、下载后整理目录和本地曲库映射目录填写 MusicHub 所见的完整路径，例如 Docker 中的 `/app/data/downloads`、`/app/data/scraped/chinese`、`/app/data/music`。这些目录仍必须在数据根目录下；不要填写容器之外的宿主机路径、数据根目录本身或符号链接。下载目录留空时不能下载。
-
-- **设置 → 下载**：可添加多条整理目录并设默认项。提交下载时可以另选目录，也可以选择不整理。没有整理目录就只下载。
-- **设置 → 刮削**：每条映射把 Navidrome 返回的路径前缀（例如 `/music`，相对路径的根填 `.`）对应到 MusicHub 数据卷中的完整路径（例如 `/app/data/music`）。多条匹配时取最具体的前缀；匹配后的文件不存在时不会改用其他目录。两端必须挂载同一批文件，MusicHub 写回还需要写权限。可在「歌曲信息 → 曲库路径」查看实际的 Navidrome 路径，未配置映射也可以查看。
+- **系统设置 → 下载**：填写容器所见的完整路径，例如 `/app/music/downloads`、`/app/music/scraped/chinese`。下载目录留空则停用下载。可配置多个整理目录和默认项。
+- **系统设置 → 刮削**：将 Navidrome 返回的路径前缀（例如 `/music`；相对路径可用 `.`）映射到 MusicHub 所见的目录（例如 `/app/music/library`）。两端须挂载同一批音乐文件；MusicHub 写入标签需要写权限。多条匹配时取最具体的前缀，文件未找到时不尝试其他映射。
+- 三类目录都必须是 `/app/music` 的真实子目录；不能填写宿主机绝对路径、音乐根目录本身或符号链接。
 
 ### 从旧 Docker 布局升级
 
-1. 停止旧容器，备份配置目录和原有数据目录。备份 SQLite 时保留同目录的 `ro.db` 与存在的 `ro.db-wal`、`ro.db-shm`，不要只复制运行中的主库文件。
-2. 原 Compose 若使用 `./data/downloads`、`./data/scraped`、`./data/sources`、`./data/db`，直接替换为整个 `./data:/app/data`，无需移动文件。若原来分别从不同宿主机位置挂载，先把相应的内容复制到新数据根目录的对应子目录（或由宿主机直接挂载为真实子目录），核对文件、任务数据库和权限之后再切换。旧示例单文件配置位于 `./config.yaml` 的，复制到新配置目录的 `config.yaml`；已使用 `./config/config.yaml` 则保留原位。
-3. 数据卷会保留 `db/ro.db`；旧的本地安装若已有根目录 `ro.db`，也可继续使用。两处同时存在时服务拒绝猜测，请备份后设 `RO_DB_DIR` 指向正确的数据库目录。曲库缓存位于数据根目录的 `library_cache.json`：从前只挂载子目录时，这份缓存可能在旧容器内；可在移除旧容器前备份到新数据根目录，也可以让 MusicHub 重建它。
-4. 尽量保留容器内原来的 `/app/data`，以兼容旧任务记录保存的绝对文件位置。配置中旧的 `data/downloads`、`data/scraped` 或 `/app/data/...` 会按新数据根目录解释；不能安全映射到数据根目录的旧绝对路径会停用相应目录，请在网页重新选择。迁移不会自动搬动或删除音乐文件。
+1. 停止旧容器，备份配置和数据。SQLite 备份需保留数据库以及存在的 `ro.db-wal`、`ro.db-shm`，不要只复制运行中的主库文件。
+2. 将旧 `/app/config/config.yaml` 对应的宿主机文件复制到新数据卷的 `config/config.yaml`。保留旧 `db/`、`sources/` 和 `library_cache.json`；若原数据库在数据卷根目录，仍可兼容读取。若根目录和 `db/` 各有一份数据库，先备份并确认使用哪一份，勿覆盖。
+3. 将旧数据卷中的 `downloads/`、`scraped/` 和本地曲库（或它们原先分别挂载的宿主机目录）放在新音乐卷对应的子目录下。已保存的旧 `data/...`、`/app/data/...` 音乐路径按同名子目录在 `/app/music` 下解析；若布置不同，在网页重新设置目录。**服务不会自动搬动或删除文件**。历史任务记录中的旧绝对路径不会改写，建议升级前等正在执行的任务完成。
+4. 仅通过环境变量配置过 Navidrome 的部署，升级后请在网页重新保存连接。最后使用新布局启动，核对三个音乐目录与写权限。
 
 ---
 

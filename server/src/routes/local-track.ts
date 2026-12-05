@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
-import { config, DATA_DIR } from '../core/config.js'
+import { config, MUSIC_DIR } from '../core/config.js'
 import { library } from '../core/library/cache.js'
 import { navidromeClient, type NavidromeClient } from '../core/navidrome/client.js'
 import { LocalTrackError, LocalTrackService } from '../core/scrape/local-track.js'
@@ -29,7 +29,7 @@ async function lookupSong(id: string, getClient: () => SongClient = activeClient
 let currentClient = navidromeClient
 let connectionRevision = randomUUID()
 const service = new LocalTrackService({
-  dataRoot: DATA_DIR,
+  dataRoot: MUSIC_DIR,
   getMappings: () => {
     if (currentClient !== navidromeClient) {
       currentClient = navidromeClient

@@ -281,7 +281,7 @@
         <h2>客户端接口</h2>
         <dl class="api-guide-endpoints">
           <div><dt><code>GET /api/v1/client/connection</code></dt><dd>检查服务与密钥，不检查 Navidrome 连接。密钥无效返回 401。</dd></div>
-          <div><dt><code>GET /api/v1/client/download-options</code></dt><dd>查看默认音质、下载路径和刮削整理目标。目录路径相对服务端数据目录；选择目标时请传 ID，而不是路径。</dd></div>
+          <div><dt><code>GET /api/v1/client/download-options</code></dt><dd>查看默认音质、下载路径和刮削整理目标。目录路径相对服务端音乐根目录；选择目标时请传 ID，而不是路径。</dd></div>
           <div><dt><code>GET /api/v1/client/sources</code></dt><dd>获取音源 ID、名称、启用状态及可用音质。不返回脚本。</dd></div>
           <div><dt><code>POST /api/v1/client/metadata/read</code></dt><dd>以 JSON <code>{"path":"歌手/专辑/歌曲.flac"}</code> 读取元数据。这里的路径是 Navidrome 返回的原始曲库路径。</dd></div>
           <div><dt><code>PATCH /api/v1/client/metadata</code></dt><dd>提交原始 <code>path</code>、读取返回的 <code>fingerprint</code> 与待修改的 <code>tags</code>，由服务端写回映射文件。</dd></div>
@@ -430,7 +430,7 @@
     <header class="track-info-head"><div><p>歌曲信息</p><h2 id="track-info-heading"></h2></div><button type="button" id="track-info-close" class="back-btn" aria-label="关闭">×</button></header>
     <div id="track-info-body"></div>
   </dialog>
-  <script src="/app.js?v=studio-16"></script>
+  <script src="/app.js?v=studio-17"></script>
   <script src="/track-info.js?v=2"></script>
   <script src="/now-playing.js?v=3"></script>
 </body>

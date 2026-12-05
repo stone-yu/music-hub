@@ -68,9 +68,9 @@ Web「系统API」下可查看接口目录和调用记录。`GET /api/v1/api-con
 | PATCH | `/api/v1/client/metadata` | JSON `{ "path": "歌手/专辑/歌曲.flac", "fingerprint": "读取返回的值", "tags": { "title": "新标题" } }`。只修改明确提供的字段。 |
 | POST | `/api/v1/client/download` | JSON `{platform,musicInfo}`，`musicInfo` 用完整的搜索结果对象。直接入队，返回 `201` 与 `{id,status:"pending"}`。 |
 
-**下载选项：** `download` 包含 `configured`、`path`（未配置为 `null`）、`defaultQuality`；`scrape` 包含 `enabled`、`autoOnDownload`、`targets` 与 `defaultTarget`。目录项为 `{id,name,path}`，其中 `path` 相对于服务端数据目录，不是客户端可访问的路径。旧版默认目录可能 `id:null`，无需传 ID。若无默认目录，`defaultTarget` 为 `null`。
+**下载选项：** `download` 包含 `configured`、`path`（未配置为 `null`）、`defaultQuality`；`scrape` 包含 `enabled`、`autoOnDownload`、`targets` 与 `defaultTarget`。目录项为 `{id,name,path}`，其中 `path` 相对于服务端音乐根目录，不是客户端可访问的路径。旧版默认目录可能 `id:null`，无需传 ID。若无默认目录，`defaultTarget` 为 `null`。
 
-**元数据：** 请求传 Navidrome `getSong` 返回的原始 `path`（绝对或相对均可，按原值传），不是客户端路径，也不是服务端本地文件路径。服务端按最具体的已配置映射查找文件；不会遍历曲库或验证 Navidrome 索引成员关系。响应的 `path` 是匹配目录内的相对路径，`localDisplayPath` 相对于数据目录，客户端应保留原始路径供保存调用。先读后写；文件或映射变化后需重新读取（`409`）。映射缺失、文件未命中或不安全时不写入。格式支持与 Web 相同：仅通过安全校验的 MP3/FLAC 可修改。写入成功后服务端请求刷新曲库。
+**元数据：** 请求传 Navidrome `getSong` 返回的原始 `path`（绝对或相对均可，按原值传），不是客户端路径，也不是服务端本地文件路径。服务端按最具体的已配置映射查找文件；不会遍历曲库或验证 Navidrome 索引成员关系。响应的 `path` 是匹配目录内的相对路径，`localDisplayPath` 相对于音乐根目录，客户端应保留原始路径供保存调用。先读后写；文件或映射变化后需重新读取（`409`）。映射缺失、文件未命中或不安全时不写入。格式支持与 Web 相同：仅通过安全校验的 MP3/FLAC 可修改。写入成功后服务端请求刷新曲库。
 
 **下载：** 可选 `quality`、`primarySourceId`、`sourceIds`、`scrapeTargetId`。省略 `quality` 用服务端默认值；省略 `scrapeTargetId` 由服务端自动整理设置决定是否刮削。传目录 ID 显式选择，传 `""` 仅下载。客户端不用传本地路径或下载直链。用 `GET /api/v1/tasks/:id` 追踪任务执行，`201` 不代表已经下载完成。
 
@@ -252,7 +252,7 @@ curl -b cookie.txt -X POST http://127.0.0.1:23330/api/v1/download \
   "singer": "凤凰传奇",
   "actualSource": "real-source",
   "progress": 100,
-  "filePath": "/app/data/downloads/月亮之上 - 凤凰传奇.flac",
+  "filePath": "/app/music/downloads/月亮之上 - 凤凰传奇.flac",
   "error": null
 }
 ```
@@ -327,7 +327,7 @@ curl -b cookie.txt -X POST http://127.0.0.1:23330/api/v1/sources/upload \
 
 ### GET /api/v1/settings
 
-返回脱敏配置视图，默认目录路径相对于 `DATA_DIR`。网页会话可请求 `GET /api/v1/settings?pathFormat=absolute`，返回完整本地目录路径及 `dataRoot`。
+返回脱敏配置视图，默认目录路径相对于音乐根目录（Docker 为 `/app/music`）。网页会话可请求 `GET /api/v1/settings?pathFormat=absolute`，返回完整本地目录路径及 `musicRoot`（`dataRoot` 为旧版兼容字段，指向同一目录）。
 
 ```json
 {
@@ -376,7 +376,7 @@ curl -b cookie.txt -X PATCH http://127.0.0.1:23330/api/v1/settings \
 
 - `GET /api/v1/library/settings` 返回 Navidrome 地址、账号和 `passwordSet`，不回传密码。`POST /api/v1/library/settings/test` 测试候选配置，`PATCH /api/v1/library/settings` 验证成功后保存并切换连接。提交 `{ "url": "...", "user": "...", "password": "..." }`，空值保留原值；启用鉴权时仅网页会话可用。
 - `GET /api/v1/local-tracks/:id/path` 返回 Navidrome 原始曲库路径 `navidromePath`（未提供时为 `null`），不依赖本地映射。
-- `GET /api/v1/local-tracks/:id` 按 Navidrome 歌曲 ID 读取映射文件的标签、媒体属性、相对路径与 `fingerprint`。`localDisplayPath` 相对于 `DATA_DIR`，`path` 相对于匹配的本地映射根目录。
+- `GET /api/v1/local-tracks/:id` 按 Navidrome 歌曲 ID 读取映射文件的标签、媒体属性、相对路径与 `fingerprint`。`localDisplayPath` 相对于音乐根目录（Docker 为 `/app/music`），`path` 相对于匹配的本地映射根目录。
 - `PATCH /api/v1/local-tracks/:id/metadata` 提交 `{ "fingerprint": "<读取返回值>", "tags": { "title": "新标题" } }`。只写提交的标签；文件变化返回 `409`。目前仅支持安全校验通过的 MP3 / FLAC 写回，其他格式可读取（以 FFmpeg 支持为准）。不用传本地绝对路径，也不会移动文件。
 
 ---
@@ -471,7 +471,7 @@ curl -s $H -X POST $BASE/api/v1/download \
 
 # 3. 轮询任务状态
 curl -s $H $BASE/api/v1/tasks/abc-123
-# → { "status": "completed", "filePath": "/app/data/downloads/月亮之上 - 凤凰传奇.flac", ... }
+# → { "status": "completed", "filePath": "/app/music/downloads/月亮之上 - 凤凰传奇.flac", ... }
 ```
 
-下载完成的文件落在容器 `/app/data/downloads`（本项目部署映射到宿主机下载目录），歌词与封面已内嵌进音频文件。
+下载完成的文件落在容器 `/app/music/downloads`（本项目部署映射到宿主机下载目录），歌词与封面已内嵌进音频文件。

@@ -6,8 +6,36 @@ import YAML from 'yaml'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 export const ROOT_DIR = path.resolve(__dirname, '../../..')
-export const CONFIG_DIR = path.resolve(process.env.CONFIG_DIR || process.env.RO_CONFIG_DIR || path.join(ROOT_DIR, 'config'))
-export const DATA_DIR = path.resolve(process.env.DATA_DIR || process.env.RO_DATA_DIR || path.join(ROOT_DIR, 'data'))
+const dataDirOverride = process.env.DATA_DIR || process.env.RO_DATA_DIR
+
+function readLocalVolumes(): { dataDir: string; musicDir: string } | undefined {
+  const explicit = process.env.RO_VOLUMES_FILE
+  // Deployments that supply roots (including Docker) don't pick up a local file implicitly.
+  if (!explicit && (dataDirOverride || process.env.RO_MUSIC_DIR)) return
+  const filename = path.resolve(explicit || path.join(ROOT_DIR, 'volumes.yaml'))
+  let raw: string
+  try {
+    raw = fs.readFileSync(filename, 'utf8')
+  } catch (err) {
+    if (!explicit && errorCode(err) === 'ENOENT') return
+    throw err
+  }
+  const value: unknown = YAML.parse(raw)
+  if (!value || typeof value !== 'object' || Array.isArray(value)
+    || Object.keys(value).some(key => key !== 'dataDir' && key !== 'musicDir')) {
+    throw new Error('volumes.yaml must contain dataDir and musicDir')
+  }
+  const { dataDir, musicDir } = value as Record<string, unknown>
+  const valid = (dir: unknown): dir is string => typeof dir === 'string' && !!dir.trim() && !/[\x00-\x1f\x7f]/.test(dir)
+  if (!valid(dataDir) || !valid(musicDir)) throw new Error('volumes.yaml must contain non-empty dataDir and musicDir paths')
+  const base = path.dirname(filename)
+  return { dataDir: path.resolve(base, dataDir.trim()), musicDir: path.resolve(base, musicDir.trim()) }
+}
+
+const localVolumes = readLocalVolumes()
+export const DATA_DIR = path.resolve(dataDirOverride || localVolumes?.dataDir || path.join(ROOT_DIR, 'data'))
+export const CONFIG_DIR = path.resolve(process.env.CONFIG_DIR || process.env.RO_CONFIG_DIR || path.join(localVolumes ? DATA_DIR : ROOT_DIR, 'config'))
+export const MUSIC_DIR = path.resolve(process.env.RO_MUSIC_DIR || localVolumes?.musicDir || DATA_DIR)
 
 export interface ScrapeTarget {
   id: string
@@ -81,9 +109,9 @@ function childPath(base: string, input: string): string {
   return candidate
 }
 
-function dataSubdirectory(input: string): string {
+function musicSubdirectory(input: string): string {
   const value = input.trim()
-  return value ? childPath(DATA_DIR, value) : ''
+  return value ? childPath(MUSIC_DIR, value) : ''
 }
 
 function errorCode(err: unknown): string | undefined {
@@ -99,10 +127,10 @@ async function statIfPresent(filename: string): Promise<fs.Stats | undefined> {
 }
 
 async function checkDirectories(directory: string, create: boolean): Promise<boolean> {
-  if (create) await fs.promises.mkdir(DATA_DIR, { recursive: true })
-  const rel = path.relative(DATA_DIR, directory)
+  if (create) await fs.promises.mkdir(MUSIC_DIR, { recursive: true })
+  const rel = path.relative(MUSIC_DIR, directory)
   const parts = rel ? rel.split(path.sep) : []
-  let cursor = DATA_DIR
+  let cursor = MUSIC_DIR
   for (let i = -1; i < parts.length; i++) {
     if (i >= 0) cursor = path.join(cursor, parts[i]!)
     let stat = await statIfPresent(cursor)
@@ -122,18 +150,18 @@ async function checkDirectories(directory: string, create: boolean): Promise<boo
   return true
 }
 
-/** Resolve a strict data-root child. A blank config stays blank; missing directories are allowed unless creation fails. */
-export async function resolveDataSubdirectory(input: string, opts: { create?: boolean } = {}): Promise<string> {
-  const directory = dataSubdirectory(input)
+/** Resolve a strict music-root child. A blank config stays blank; missing directories are allowed unless creation fails. */
+export async function resolveMusicSubdirectory(input: string, opts: { create?: boolean } = {}): Promise<string> {
+  const directory = musicSubdirectory(input)
   if (!directory) return ''
   const exists = await checkDirectories(directory, !!opts.create)
   if (opts.create && !exists) throw new DataPathError('无法创建目录')
   return directory
 }
 
-/** Resolve a regular file below a configured data subdirectory. Never follow symlinks, including the final entry. */
+/** Resolve a regular file below a configured music subdirectory. Never follow symlinks, including the final entry. */
 export async function resolveFileInDirectory(directory: string, input: string, opts: { mustExist?: boolean } = {}): Promise<string> {
-  const base = dataSubdirectory(directory)
+  const base = musicSubdirectory(directory)
   if (!base) throw new DataPathError('未配置文件所在目录')
   const filename = childPath(base, input)
   const exists = await checkDirectories(path.dirname(filename), false)
@@ -143,20 +171,20 @@ export async function resolveFileInDirectory(directory: string, input: string, o
   return filename
 }
 
-function legacyDataPath(input: unknown): string {
+function legacyPath(input: unknown, root: string): string {
   if (typeof input !== 'string' || !input.trim()) return ''
   const value = input.trim()
   try {
     if (path.isAbsolute(value)) {
-      try { return dataSubdirectory(value) } catch {
-        for (const previous of new Set([path.join(ROOT_DIR, 'data'), '/app/data'])) {
-          try { return dataSubdirectory(path.relative(previous, childPath(previous, value))) } catch { /* not this root */ }
+      try { return childPath(root, value) } catch {
+        for (const previous of new Set([DATA_DIR, path.join(ROOT_DIR, 'data'), '/app/data'])) {
+          try { return childPath(root, path.relative(previous, childPath(previous, value))) } catch { /* not this root */ }
         }
         return ''
       }
     }
     // Previous YAML paths were relative to the project root, normally written as data/<name>.
-    return dataSubdirectory(value.replace(/^(?:\.\/)?data(?:\/|$)/, ''))
+    return childPath(root, value.replace(/^(?:\.\/)?data(?:\/|$)/, ''))
   } catch {
     // Never use an invalid legacy path; leave the saved value intact until explicitly reset.
     return ''
@@ -216,14 +244,11 @@ function applyEnvOverrides(cfg: RoConfig): void {
   if (process.env.RO_AUTH_APIKEY) cfg.auth.apiKey = process.env.RO_AUTH_APIKEY
   if (process.env.RO_LOG_LEVEL) cfg.log.level = process.env.RO_LOG_LEVEL
   if (process.env.LOGIN_PASSWORD) cfg.auth.webLogin.password = process.env.LOGIN_PASSWORD
-  // Old shipped YAML contained placeholders. Treat these as absent, then fall back per field.
+  // Old shipped YAML contained a placeholder connection. Never use it.
   if (cfg.navidrome.url === 'http://your-navidrome:4533/' || cfg.navidrome.url === 'http://your-navidrome:4533') {
     cfg.navidrome.url = ''
     if (cfg.navidrome.user === 'admin') cfg.navidrome.user = ''
   }
-  cfg.navidrome.url ||= process.env.NAVIDROME_URL || process.env.RO_NAVIDROME_URL || ''
-  cfg.navidrome.user ||= process.env.NAVIDROME_USER || process.env.RO_NAVIDROME_USER || ''
-  cfg.navidrome.password ||= process.env.NAVIDROME_PASS || process.env.NAVIDROME_PASSWORD || process.env.RO_NAVIDROME_PASSWORD || ''
 }
 
 function readSavedConfig(): RoConfig {
@@ -246,20 +271,21 @@ function runtimeConfig(saved: RoConfig): RoConfig {
   cfg.navidrome ??= { url: '', user: '', password: '', musicDir: '' }
   cfg.scrape ??= { enabled: false, autoOnDownload: false, targetDir: '', libraryRemoteDir: '', libraryLocalDir: '' }
   applyEnvOverrides(cfg)
-  cfg.download.dir = legacyDataPath(cfg.download.dir)
-  cfg.scrape.targetDir = legacyDataPath(cfg.scrape.targetDir)
-  cfg.scrape.libraryLocalDir = legacyDataPath(cfg.scrape.libraryLocalDir)
+  const savedMusicPath = (input: unknown) => legacyPath(input, MUSIC_DIR)
+  cfg.download.dir = savedMusicPath(cfg.download.dir)
+  cfg.scrape.targetDir = savedMusicPath(cfg.scrape.targetDir)
+  cfg.scrape.libraryLocalDir = savedMusicPath(cfg.scrape.libraryLocalDir)
   cfg.scrape.libraryRemoteDir = typeof cfg.scrape.libraryRemoteDir === 'string' ? cfg.scrape.libraryRemoteDir.trim() : ''
   // Invalid hand-edited arrays are never used, and are not rewritten by unrelated settings changes.
-  try { cfg.scrape.targetDirs = normalizeTargets(cfg.scrape.targetDirs ?? [], legacyDataPath) } catch { cfg.scrape.targetDirs = [] }
+  try { cfg.scrape.targetDirs = normalizeTargets(cfg.scrape.targetDirs ?? [], savedMusicPath) } catch { cfg.scrape.targetDirs = [] }
   if (!cfg.scrape.targetDirs.some((target) => target.id === cfg.scrape.defaultTargetId)) cfg.scrape.defaultTargetId = ''
   if (Object.hasOwn(cfg.scrape, 'libraryMappings')) {
-    try { cfg.scrape.libraryMappings = normalizeMappings(cfg.scrape.libraryMappings, legacyDataPath) } catch { cfg.scrape.libraryMappings = [] }
+    try { cfg.scrape.libraryMappings = normalizeMappings(cfg.scrape.libraryMappings, savedMusicPath) } catch { cfg.scrape.libraryMappings = [] }
   }
   if (!cfg.sources.dir) {
     cfg.sources.dir = path.join(DATA_DIR, 'sources')
   } else if (path.isAbsolute(cfg.sources.dir) || /^(?:\.\/)?data\//.test(cfg.sources.dir)) {
-    cfg.sources.dir = legacyDataPath(cfg.sources.dir) || path.resolve(ROOT_DIR, cfg.sources.dir)
+    cfg.sources.dir = legacyPath(cfg.sources.dir, DATA_DIR) || path.resolve(ROOT_DIR, cfg.sources.dir)
   } else {
     cfg.sources.dir = path.resolve(ROOT_DIR, cfg.sources.dir)
   }
@@ -287,24 +313,26 @@ export const config = runtimeConfig(savedConfig)
 
 type DeepPartial<T> = { [P in keyof T]?: T[P] extends object ? DeepPartial<T[P]> : T[P] }
 
-function storedDataPath(input: string): string {
-  const resolved = dataSubdirectory(input)
+function storedMusicPath(input: string): string {
+  const resolved = musicSubdirectory(input)
   if (!resolved) return ''
-  // Prefix accordingly to keep new writes portable, including a literal child named 'data'.
+  // An absolute music path distinguishes new split-layout settings from old data/ paths.
+  if (MUSIC_DIR !== DATA_DIR) return resolved
+  // Preserve the native layout's existing portable format.
   return `data/${path.relative(DATA_DIR, resolved).split(path.sep).join('/')}`
 }
 
 /** Persist only the supplied changes, then publish the next runtime snapshot. Validate filesystem paths asynchronously before calling. */
 export function patchConfig(patch: DeepPartial<RoConfig>): RoConfig {
   const update = structuredClone(patch)
-  if (update.download?.dir !== undefined) update.download.dir = storedDataPath(update.download.dir)
-  if (update.scrape?.targetDir !== undefined) update.scrape.targetDir = storedDataPath(update.scrape.targetDir)
-  if (update.scrape?.libraryLocalDir !== undefined) update.scrape.libraryLocalDir = storedDataPath(update.scrape.libraryLocalDir)
-  if (update.scrape?.targetDirs !== undefined) update.scrape.targetDirs = normalizeTargets(update.scrape.targetDirs, storedDataPath)
-  if (update.scrape?.libraryMappings !== undefined) update.scrape.libraryMappings = normalizeMappings(update.scrape.libraryMappings, storedDataPath)
+  if (update.download?.dir !== undefined) update.download.dir = storedMusicPath(update.download.dir)
+  if (update.scrape?.targetDir !== undefined) update.scrape.targetDir = storedMusicPath(update.scrape.targetDir)
+  if (update.scrape?.libraryLocalDir !== undefined) update.scrape.libraryLocalDir = storedMusicPath(update.scrape.libraryLocalDir)
+  if (update.scrape?.targetDirs !== undefined) update.scrape.targetDirs = normalizeTargets(update.scrape.targetDirs, storedMusicPath)
+  if (update.scrape?.libraryMappings !== undefined) update.scrape.libraryMappings = normalizeMappings(update.scrape.libraryMappings, storedMusicPath)
   const nextSaved = structuredClone(savedConfig)
   // Clear the legacy URL/user placeholder pair before changing either one so a new URL
-  // does not accidentally activate the old example username and override the env fallback.
+  // does not accidentally activate the old example username.
   if (update.navidrome && (nextSaved.navidrome?.url === 'http://your-navidrome:4533/' || nextSaved.navidrome?.url === 'http://your-navidrome:4533')) {
     nextSaved.navidrome.url = ''
     if (nextSaved.navidrome.user === 'admin') nextSaved.navidrome.user = ''

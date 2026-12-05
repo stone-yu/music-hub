@@ -4,7 +4,10 @@ server/dist
 server/test
 **/*.log
 data
+music
+config
 config.yaml
+volumes.yaml
 .git
 scripts
 lx-music-desktop
