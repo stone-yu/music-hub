@@ -9,7 +9,7 @@ export interface LocalTrackIndex {
 const MAX_ROWS = 4096
 const MAX_ENTRY_BYTES = 32 * 1024
 // Bump whenever the summary schema, extraction semantics, or FFprobe options change.
-const SCHEMA_VERSION = 1
+const SCHEMA_VERSION = 2
 
 export function createLocalTrackIndex(openDb: () => Database.Database, maxRows = MAX_ROWS): LocalTrackIndex {
   let statements: ReturnType<typeof prepare> | undefined

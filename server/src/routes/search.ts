@@ -6,6 +6,8 @@
 import type { FastifyInstance } from 'fastify'
 import { searchService, isPlatform, ALL_PLATFORMS, type Platform } from '../core/search/index.js'
 import { createTrackCandidateLookup, validCandidateId, type CandidateDependencies } from '../core/search/candidates.js'
+import { requireApiKey } from './auth.js'
+import { createTrackArtworkPreparation, prepareTrackArtwork } from './track-artwork.js'
 
 interface SearchQuery {
   keyword?: string
@@ -21,8 +23,15 @@ interface SongListDetailQuery {
   page?: string
 }
 
-export async function searchRoutes(app: FastifyInstance, options: { candidates?: Partial<CandidateDependencies> } = {}): Promise<void> {
+function candidateIdFromBody(body: unknown): string | undefined {
+  if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length !== 1 || !Object.hasOwn(body, 'candidateId')) return
+  const { candidateId } = body as { candidateId?: unknown }
+  if (validCandidateId(candidateId)) return candidateId
+}
+
+export async function searchRoutes(app: FastifyInstance, options: { candidates?: Partial<CandidateDependencies>; fetchImage?: typeof fetch } = {}): Promise<void> {
   const candidateLookup = createTrackCandidateLookup(options.candidates)
+  const prepareCover = options.fetchImage ? createTrackArtworkPreparation(options.fetchImage) : prepareTrackArtwork
   app.get<{ Querystring: SearchQuery }>('/api/v1/search/candidates', async (req, reply) => {
     reply.header('Cache-Control', 'no-store')
     const { keyword, limit } = req.query
@@ -35,12 +44,21 @@ export async function searchRoutes(app: FastifyInstance, options: { candidates?:
 
   app.post<{ Body: unknown }>('/api/v1/search/candidates/lyrics', { bodyLimit: 1024 }, async (req, reply) => {
     reply.header('Cache-Control', 'no-store')
-    const body = req.body
-    if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length !== 1
-      || !Object.hasOwn(body, 'candidateId') || !validCandidateId((body as { candidateId?: unknown }).candidateId)) {
-      return reply.code(400).send({ error: 'invalid candidate ID' })
-    }
-    return candidateLookup.lyrics((body as { candidateId: string }).candidateId)
+    const candidateId = candidateIdFromBody(req.body)
+    if (!candidateId) return reply.code(400).send({ error: 'invalid candidate ID' })
+    return candidateLookup.lyrics(candidateId)
+  })
+
+  app.post<{ Body: unknown; Querystring: Record<string, unknown> }>('/api/v1/search/candidates/cover', { bodyLimit: 1024 }, async (req, reply) => {
+    reply.header('Cache-Control', 'no-store')
+    if (!requireApiKey(req, reply)) return
+    const candidateId = candidateIdFromBody(req.body)
+    if (!candidateId || Object.keys(req.query).length) return reply.code(400).send({ error: 'invalid candidate ID' })
+    const url = candidateLookup.takeCoverUrl(candidateId)
+    if (!url) return reply.code(204).send()
+    const artwork = await prepareCover(url)
+    if (artwork.status !== 200) return reply.code(artwork.status).send({ error: artwork.error })
+    return reply.header('X-Content-Type-Options', 'nosniff').type('image/jpeg').send(artwork.jpeg)
   })
 
   app.get<{ Querystring: SearchQuery }>('/api/v1/search', async (req, reply) => {

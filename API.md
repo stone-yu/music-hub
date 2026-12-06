@@ -66,7 +66,7 @@ Web「系统API」下可查看接口目录和调用记录。`GET /api/v1/api-con
 | GET | `/api/v1/client/sources` | 返回 `{sources:[...]}`，含音源 ID、名称、版本、作者、启用状态、运行状态、平台及可用音质；不下发音源脚本。 |
 | GET | `/api/v1/client/metadata/capabilities` | 返回 `{formats:{mp3,flac,other}}`，每种格式列出可读取、可写入的字段和封面限制。 |
 | POST | `/api/v1/client/metadata/read` | JSON `{ "path": "歌手/专辑/歌曲.flac" }`。按 Navidrome 的原始路径读取映射文件的元数据和当前文件的 `capabilities`。 |
-| POST | `/api/v1/client/metadata/cover/read` | 同样传 `{path}`。返回原文件的 JPEG/PNG 封面字节；无可读封面返回 `404`。 |
+| POST | `/api/v1/client/metadata/cover/read` | 同样传 `{path}`。返回 JPEG/PNG 内嵌封面预览（安全范围内可缩放或转换），不修改歌曲；无可安全预览的封面返回 `404 cover_unavailable`。 |
 | PATCH | `/api/v1/client/metadata` | JSON `{ "path": "歌手/专辑/歌曲.flac", "fingerprint": "读取返回的值", "tags": { "title": "新标题" } }`。也可单独或同时发送 `cover: {mimeType,base64}`；未提交的字段不修改。 |
 | POST | `/api/v1/client/download` | JSON `{platform,musicInfo}`，`musicInfo` 用完整的搜索结果对象。直接入队，返回 `201` 与 `{id,status:"pending"}`。 |
 | POST | `/api/v1/client/download/batch` | JSON `{items:[{platform,musicInfo}],quality?,scrapeTargetId?}`，最多 200 项。`201` 返回 `accepted`（含 `index` 与 `id`）和 `rejected`（含 `index` 与 `error`）；不能把整批视为已成功。 |
@@ -77,6 +77,8 @@ Web「系统API」下可查看接口目录和调用记录。`GET /api/v1/api-con
 
 - `capabilities.readableFields` 列出可读取的字段；某文件没有的标签会返回 `null`。`capabilities.writableFields` 仅列出该文件可写标签；`fileName`、大小、格式、时长、码率、采样率、声道和位深只读。格式级能力不是对单个文件可写性的保证。
 - 可写标签包括标题、歌手、专辑、专辑歌手、流派、发行日期、曲目／碟片编号与总数、作曲、作词、备注、歌词、语言、ISRC、版权、发行方、BPM、合辑标记。发送稀疏 `tags`；留空或 `null` 可清除该标签。合辑标记用 `0` / `1`，编号、总数和 BPM 用正整数。
+- `lyrics` 仅指音频内嵌标签（包括常见 MP3 ID3 USLT 和 FLAC 歌词别名），不读取同目录 `.lrc` 或自动合并 Navidrome 的播放歌词。探测失败可能返回固定的 `diagnostic`，如 `probe_timeout`、`invalid_media`、`descriptor_unavailable`、`probe_output_too_large`，不回传工具原始输出。
+- 服务端在正常曲库刷新后，按最近添加、播放与播放次数预热最多 512 首具备已映射原始路径的歌曲。后台单路、首轮等待约 2 秒、每首间隔至少 500 ms，前台忙时延后。两端共用 SQLite 元数据摘要；文件变化时重新读取。设 `RO_METADATA_WARMING=0` 可关闭预热，不影响按需缓存。
 - `hasArtwork` 表示存在内嵌图片。`capabilities.cover` 列出 `read`、`write`、`mimeTypes`、`maxBytes`、`maxDimension`；可写封面为 JPEG/PNG，最大 5 MiB、边长最大 4096 像素。读取返回 `Content-Type` 与图片字节，不是 JSON。
 
 **下载：** 可选 `quality`、`primarySourceId`、`sourceIds`、`scrapeTargetId`。省略 `quality` 用服务端默认值；省略 `scrapeTargetId` 由服务端自动整理设置决定是否刮削。传目录 ID 显式选择，传 `""` 仅下载。客户端不用传本地路径或下载直链。用 `GET /api/v1/tasks/:id` 追踪任务执行，`201` 不代表已经下载完成。
@@ -168,8 +170,11 @@ curl -b cookie.txt 'http://127.0.0.1:23330/api/v1/search/aggregate?keyword=月�
 
 ### 歌曲刮削候选
 
-- `GET /api/v1/search/candidates?keyword=...` 使用聚合搜索的响应结构，每平台返回最多 4 首。候选包含标题、歌手、专辑、封面，以及平台明确返回时的发行日期 `date`、曲目编号 `trackNumber`、碟片编号 `discNumber`。没有可靠流派时不返回流派。
+- `GET /api/v1/search/candidates?keyword=...` 使用聚合搜索的分组结构，每平台返回最多 4 首。原有字段 `name`、`singer`、`albumName`、`img` 保持不变；有效的 `date`、`trackNumber`、`discNumber` 仍在顶层按字符串返回。
+- 每首候选的 `tags` 是稀疏对象，字段名与本地标签编辑 API 相同。文本键可包含 `title`、`artist`、`album`、`albumArtist`、`genre`、`date`、`composer`、`comment`、`isrc`、`lyricist`、`language`、`copyright`、`publisher`；`trackNumber`、`discNumber`、`trackTotal`、`discTotal`、`bpm` 为 1–9999 的整数；`compilation` 为 `0`/`1`（明确的否也保留）。`date` 保留有据的 `YYYY-MM-DD` 或 `YYYY`。例如：`{"title":"歌曲名","artist":"歌手","date":"2024-02-29","trackNumber":7}`。
+- `tags` 仅包含平台明确提供且有效的值；缺失、空白、无效值不返回，也不根据歌手、专辑等字段推测缺失的标签。流派只接受平台提供的可读名称，不返回、不翻译不透明分类编码。歌词或图片仍通过下方各自的标识按需获取。
 - `POST /api/v1/search/candidates/lyrics` 请求体仅包含 `{ "candidateId": "<候选返回的标识>" }`。该标识短时有效，用于按需获取所选歌曲的歌词；有歌词时返回 `{lyrics}`，缺失或无法读取时返回 `{}`。
+- 客户端搜索结果中若有 `coverCandidateId`，可用 APPKEY 调用 `POST /api/v1/search/candidates/cover`，请求体仅包含 `{ "candidateId": "<coverCandidateId>" }`，不接受图片地址。标识短时有效且仅可使用一次；成功返回 JPEG 字节，标识不存在或已失效时返回 `204`，图片读取或处理失败时返回 `422`。旧版没有 `coverCandidateId` 时仅支持图片预览。
 
 ### GET /api/v1/search/songlist
 

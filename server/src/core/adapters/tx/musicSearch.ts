@@ -2,7 +2,7 @@
  * QQ音乐搜索适配器 — 移植自上游 src/renderer/utils/musicSdk/tx/musicSearch.js@9c364b4
  */
 import { httpFetch } from '../http.js'
-import { formatPlayTime, releaseDate, sizeFormate, type MusicInfo, type MusicQualityType, type SearchResult } from '../common.js'
+import { formatPlayTime, genreLabel, releaseDate, releasePosition, sizeFormate, type MusicInfo, type MusicQualityType, type SearchResult } from '../common.js'
 import { zzcSign } from './crypto.js'
 
 function formatSingerName(singers: { name?: string }[] | undefined): string {
@@ -30,6 +30,10 @@ interface TxRawItem {
   title: string
   interval: number
   time_public?: string
+  index_album?: number
+  index_cd?: number
+  bpm?: number
+  genre?: number | string // commonly a numeric category; never expose it as genre text
   singer?: { name?: string; mid?: string }[]
   album?: { name?: string; mid?: string }
   file?: {
@@ -141,9 +145,15 @@ export default {
         albumId = item.album.mid ?? ''
       }
       const date = releaseDate(item.time_public)
-      // The search response's genre is a numeric code, not a verified genre label.
+      const trackNumber = releasePosition(item.index_album)
+      const discNumber = releasePosition(item.index_cd)
+      const bpm = releasePosition(item.bpm)
+      const genre = genreLabel(item.genre)
       list.push({
         ...(date ? { date } : {}),
+        ...(trackNumber ? { trackNumber } : {}),
+        ...(discNumber ? { discNumber } : {}),
+        ...(bpm || genre ? { tags: { ...(bpm ? { bpm: Number(bpm) } : {}), ...(genre ? { genre } : {}) } } : {}),
         singer: formatSingerName(item.singer),
         name: item.title,
         albumName,

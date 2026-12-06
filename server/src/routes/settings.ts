@@ -14,6 +14,7 @@ import { canViewApiRecords } from './auth.js'
 import { notify } from '../core/notify/index.js'
 import { downloadQueue } from '../core/download/queue.js'
 import { rescheduleSmoke } from '../core/smoke/scheduler.js'
+import { library } from '../core/library/cache.js'
 
 const QUALITIES = ['flac24bit', 'flac', '320k', '128k']
 
@@ -180,6 +181,8 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
       req.log.error({ code: (err as NodeJS.ErrnoException)?.code }, 'cannot save settings')
       return reply.code(500).send({ error: '无法保存配置，请检查配置目录的写入权限' })
     }
+    if (body.scrape?.libraryMappings !== undefined || body.scrape?.libraryLocalDir !== undefined
+      || body.scrape?.libraryRemoteDir !== undefined) library.mappingsChanged()
     // 并发变化即时生效
     if (body.download?.concurrency != null) downloadQueue.setConcurrency(config.download.concurrency)
     if (body.download?.dir !== undefined && config.download.dir) downloadQueue.resumePending()

@@ -4,7 +4,7 @@
   const groups = [
     ['基本信息', [['title', '标题'], ['artist', '歌手'], ['album', '专辑'], ['albumArtist', '专辑歌手'], ['date', '发行日期'], ['genre', '流派']]],
     ['曲目与版权', [['trackNumber', '曲目编号'], ['trackTotal', '曲目总数'], ['discNumber', '碟片编号'], ['discTotal', '碟片总数'], ['composer', '作曲'], ['lyricist', '作词'], ['language', '语言'], ['isrc', 'ISRC'], ['bpm', 'BPM'], ['compilation', '合辑（0/1）'], ['publisher', '发行方'], ['copyright', '版权'], ['comment', '备注']]],
-    ['歌词', [['lyrics', '歌词']]],
+    ['原文件歌词', [['lyrics', '内嵌歌词']]],
   ]
   const fields = new Map(groups.flatMap(([, entries]) => entries))
   const legacy = new Set(['title', 'artist', 'album', 'albumArtist', 'date', 'genre', 'trackNumber', 'discNumber', 'composer', 'comment', 'lyrics'])
@@ -129,6 +129,9 @@
       const visible = entries.filter(([key]) => readable.has(key) || writable.has(key))
       if (!visible.length) continue
       section.append(el('h3', title))
+      if (visible.some(([key]) => key === 'lyrics')) {
+        section.append(el('p', '这里显示音频文件的内嵌标签。Navidrome 播放时还可能使用同目录的 .lrc；不会自动填入或写回。', 'work-notice'))
+      }
       for (const [key, label] of visible) {
         const row = el('label', null, 'work-field')
         const input = el(key === 'lyrics' ? 'textarea' : 'input')

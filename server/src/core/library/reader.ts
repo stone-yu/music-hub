@@ -7,6 +7,14 @@ export interface LibraryProgress {
   songsRead: number
 }
 
+// Album-provided paths are only available to trusted server-side consumers of
+// this in-memory traversal, never serialized in public DTOs or disk snapshots.
+const songPaths = new WeakMap<NavidromeSong, string>()
+
+export function librarySongPath(song: NavidromeSong): string | undefined {
+  return songPaths.get(song)
+}
+
 interface LibrarySource {
   getArtists(): Promise<any[]>
   getArtist(id: string): Promise<any | null>
@@ -30,7 +38,7 @@ export async function readLibrarySongs(source: LibrarySource, report: (progress:
       const albumData = await source.getAlbum(album.id)
       signal?.throwIfAborted()
       for (const s of albumData?.album?.song ?? []) {
-        songs.push({
+        const song: NavidromeSong = {
           id: String(s.id ?? ''),
           title: s.title ?? '',
           artist: s.artist ?? artistData.artist.name ?? '',
@@ -42,7 +50,10 @@ export async function readLibrarySongs(source: LibrarySource, report: (progress:
           genre: typeof s.genre === 'string' ? s.genre : undefined,
           played: typeof s.played === 'string' ? s.played : undefined,
           created: typeof s.created === 'string' ? s.created : undefined,
-        })
+        }
+        if (song.id && song.id.length <= 256 && !/[\u0000-\u001f\u007f]/u.test(song.id)
+          && typeof s.path === 'string' && s.path.length > 0 && s.path.length <= 4096) songPaths.set(song, s.path)
+        songs.push(song)
       }
       // Show song counts even if one artist has many albums; percent only advances after artist completion.
       report({ phase: 'songs', processedArtists: i, totalArtists: artists.length, songsRead: songs.length })

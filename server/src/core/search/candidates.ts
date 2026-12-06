@@ -1,7 +1,11 @@
 import { randomBytes } from 'node:crypto'
-import { releaseDate, releasePosition, type MusicInfo } from '../adapters/common.js'
+import {
+  genreLabel, INVALID_TAG_CHAR, providerTagText, PROVIDER_POSITIVE_TAGS, PROVIDER_TEXT_TAGS,
+  releaseDate, releasePosition, type MusicInfo,
+} from '../adapters/common.js'
 import { fetchLyric } from '../adapters/metadata.js'
 import { candidateMgLyricUrl } from '../adapters/mg/lyric.js'
+import { taskImageUrl } from '../download/task-view.js'
 import { searchService, type Platform } from './index.js'
 
 const PER_PLATFORM = 4
@@ -9,7 +13,39 @@ const MAX_RECEIPTS = 1000
 const RECEIPT_TTL_MS = 5 * 60_000
 const MAX_CONCURRENT_LYRIC_REQUESTS = 8
 const MAX_LYRICS = 32_768 // local track tag limit
-const INVALID_TAG_CHAR = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u
+
+type CandidateTags = Partial<
+  Record<'title' | 'artist' | 'album' | 'date' | 'genre' | (typeof PROVIDER_TEXT_TAGS)[number], string> &
+  Record<'trackNumber' | 'discNumber' | (typeof PROVIDER_POSITIVE_TAGS)[number], number> &
+  { compilation: 0 | 1 }
+>
+
+function candidateTags(song: MusicInfo, date?: string, trackNumber?: string, discNumber?: string): CandidateTags {
+  const tags: CandidateTags = {}
+  const title = providerTagText(song.name), artist = providerTagText(song.singer), album = providerTagText(song.albumName)
+  if (title !== undefined) tags.title = title
+  if (artist !== undefined) tags.artist = artist
+  if (album !== undefined) tags.album = album
+  if (date !== undefined) tags.date = date
+  if (trackNumber !== undefined) tags.trackNumber = Number(trackNumber)
+  if (discNumber !== undefined) tags.discNumber = Number(discNumber)
+  const supplied = song.tags
+  if (!supplied || typeof supplied !== 'object') return tags
+  for (const key of PROVIDER_TEXT_TAGS) {
+    const value = Object.hasOwn(supplied, key) ? providerTagText(supplied[key]) : undefined
+    if (value !== undefined) tags[key] = value
+  }
+  for (const key of PROVIDER_POSITIVE_TAGS) {
+    const value = Object.hasOwn(supplied, key) ? releasePosition(supplied[key]) : undefined
+    if (value !== undefined) tags[key] = Number(value)
+  }
+  const genre = Object.hasOwn(supplied, 'genre') ? genreLabel(supplied.genre) : undefined
+  if (genre !== undefined) tags.genre = genre
+  const compilation = Object.hasOwn(supplied, 'compilation') ? supplied.compilation : undefined
+  if (compilation === 0 || compilation === '0' || compilation === false) tags.compilation = 0
+  if (compilation === 1 || compilation === '1' || compilation === true) tags.compilation = 1
+  return tags
+}
 
 export interface CandidateDependencies {
   search: typeof searchService.searchAggregate
@@ -58,49 +94,69 @@ export function validCandidateId(value: unknown): value is string {
   return typeof value === 'string' && value.length === 32 && !/[^a-zA-Z0-9_-]/u.test(value)
 }
 
+function issueReceipt<T>(pool: Map<string, T>, entry: T): string {
+  if (pool.size >= MAX_RECEIPTS) pool.delete(pool.keys().next().value!)
+  const id = randomBytes(24).toString('base64url')
+  pool.set(id, entry)
+  return id
+}
+
 export function createTrackCandidateLookup(overrides: Partial<CandidateDependencies> = {}) {
   const { search = searchService.searchAggregate, lyric = fetchLyric, now = Date.now } = overrides
-  const receipts = new Map<string, { platform: Platform; track: MusicInfo; expiresAt: number }>()
+  const lyricReceipts = new Map<string, { platform: Platform; track: MusicInfo; expiresAt: number }>()
+  const coverReceipts = new Map<string, { url: string; expiresAt: number }>()
   let inFlight = 0
 
   return {
     async search(keyword: string, limit = PER_PLATFORM) {
       const results = await search(keyword, 1, undefined, limit)
       const issuedAt = now()
-      for (const [id, entry] of receipts) {
-        if (entry.expiresAt <= issuedAt) receipts.delete(id)
+      for (const pool of [lyricReceipts, coverReceipts]) {
+        for (const [id, entry] of pool) {
+          if (entry.expiresAt <= issuedAt) pool.delete(id)
+        }
       }
       return {
-        ...results,
-        results: results.results.map(({ list, ...result }) => ({
-          ...result,
-          list: (result.ok ? list.slice(0, limit) : []).map(song => {
-            const source = lyricTrack(result.platform, song)
-            let candidateId: string | undefined
-            if (source) {
-              if (receipts.size >= MAX_RECEIPTS) receipts.delete(receipts.keys().next().value!)
-              candidateId = randomBytes(24).toString('base64url')
-              receipts.set(candidateId, { platform: result.platform, track: source, expiresAt: issuedAt + RECEIPT_TTL_MS })
-            }
+        keyword: results.keyword,
+        page: results.page,
+        results: results.results.map(({ list, platform, ok, total, error }) => ({
+          platform, ok, total,
+          ...(!ok && error ? { error: 'search failed' } : {}),
+          list: (ok ? list.slice(0, limit) : []).map(song => {
+            const expiresAt = issuedAt + RECEIPT_TTL_MS
+            const source = lyricTrack(platform, song)
+            const image = song.source === platform ? taskImageUrl(song.img) : null
+            const candidateId = source ? issueReceipt(lyricReceipts, { platform, track: source, expiresAt }) : undefined
+            const coverCandidateId = image ? issueReceipt(coverReceipts, { url: image, expiresAt }) : undefined
             const date = releaseDate(song.date)
             const trackNumber = releasePosition(song.trackNumber), discNumber = releasePosition(song.discNumber)
             // Public candidate data is for the edit form, not provider lyric/source internals.
             return {
               name: song.name, singer: song.singer, albumName: song.albumName, img: song.img,
-              ...(date ? { date } : {}), ...(trackNumber ? { trackNumber } : {}), ...(discNumber ? { discNumber } : {}), ...(candidateId ? { candidateId } : {}),
+              ...(date ? { date } : {}), ...(trackNumber ? { trackNumber } : {}), ...(discNumber ? { discNumber } : {}),
+              tags: candidateTags(song, date, trackNumber, discNumber),
+              ...(candidateId ? { candidateId } : {}), ...(coverCandidateId ? { coverCandidateId } : {}),
             }
           }),
         })),
       }
     },
 
+    takeCoverUrl(candidateId: string): string | undefined {
+      const selected = coverReceipts.get(candidateId)
+      if (!selected) return
+      // Claim before preparing so concurrent replays cannot trigger another fetch.
+      coverReceipts.delete(candidateId)
+      if (selected.expiresAt > now()) return selected.url
+    },
+
     async lyrics(candidateId: string): Promise<{ lyrics?: string }> {
-      const selected = receipts.get(candidateId)
+      const selected = lyricReceipts.get(candidateId)
       if (!selected) return {}
       // A receipt may trigger at most one provider lookup, even with concurrent replays.
-      if (selected.expiresAt <= now()) { receipts.delete(candidateId); return {} }
+      if (selected.expiresAt <= now()) { lyricReceipts.delete(candidateId); return {} }
       if (inFlight >= MAX_CONCURRENT_LYRIC_REQUESTS) return {}
-      receipts.delete(candidateId)
+      lyricReceipts.delete(candidateId)
       inFlight++
       try {
         const text = availableLyrics((await lyric(selected.platform, selected.track, { candidateOnly: true }))?.lyric)

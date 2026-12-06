@@ -77,6 +77,31 @@ export function releasePosition(value: unknown): string | undefined {
   return n > 0 ? String(n) : undefined
 }
 
+export const PROVIDER_TEXT_TAGS = ['albumArtist', 'composer', 'comment', 'isrc', 'lyricist', 'language', 'copyright', 'publisher'] as const
+export const PROVIDER_POSITIVE_TAGS = ['bpm', 'trackTotal', 'discTotal'] as const
+
+/** Optional editable metadata from named provider fields only, not a dump of the response. */
+export type ProviderTrackTags = Partial<
+  Record<(typeof PROVIDER_TEXT_TAGS)[number] | 'genre', string> &
+  Record<(typeof PROVIDER_POSITIVE_TAGS)[number], number | string> &
+  { compilation: boolean | number | string }
+>
+
+export const INVALID_TAG_CHAR = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u
+
+export function providerTagText(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length > 2048 || INVALID_TAG_CHAR.test(value)) return
+  return value.trim() || undefined
+}
+
+/** Display labels only: do not stringify or resolve provider category codes. */
+export function genreLabel(value: unknown): string | undefined {
+  const label = providerTagText(value)
+  if (!label || !/\p{L}/u.test(label) || /[\r\n\t]/u.test(label)) return
+  if (/^(?:[+-]?\d+(?:\.\d+)?e[+-]?\d+|0[xbo][\da-f]+|[a-z]+[_:-]?\d+|unknown|undefined|null|none|n\/a|暂无|未知|未分类)$/iu.test(label)) return
+  return label
+}
+
 export interface MusicQualityType {
   type: '128k' | '320k' | 'flac' | 'flac24bit'
   size?: string | null
@@ -93,6 +118,7 @@ export interface MusicInfo {
   date?: string  // provider-supplied release date; never inferred
   trackNumber?: string
   discNumber?: string
+  tags?: ProviderTrackTags
   interval?: string | 0
   img?: string | null
   lrc?: string | null

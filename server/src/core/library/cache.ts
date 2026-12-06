@@ -29,6 +29,14 @@ function emptyState(): CacheState {
 }
 
 let state = emptyState()
+let closing = false
+const snapshotListeners = new Set<(songs: readonly NavidromeSong[]) => void>()
+
+function publishSnapshot(): void {
+  for (const listener of snapshotListeners) {
+    try { listener(state.songs) } catch { logger.warn('[library] snapshot listener failed') }
+  }
+}
 
 function loadFromDisk(): void {
   try {
@@ -80,7 +88,7 @@ function saveToDisk(state: CacheState, sourceKey: string): void {
 function refresh(scanFirst: boolean): void {
   const active = state
   const client = navidromeClient
-  if (active.loading || !client.configured) return
+  if (closing || active.loading || !client.configured) return
   const signal = active.abort.signal
   active.loading = true
   active.progress = { phase: scanFirst ? 'scan' : 'artists', processedArtists: 0, totalArtists: 0, songsRead: 0 }
@@ -93,10 +101,11 @@ function refresh(scanFirst: boolean): void {
       signal.throwIfAborted()
       logger.info('[library] refreshing songs...')
       const songs = await client.getAllSongs((progress) => { active.progress = progress }, signal)
-      if (state !== active || navidromeClient !== client) return
+      if (signal.aborted || state !== active || navidromeClient !== client) return
       active.songs = songs
       active.lastUpdate = Date.now()
       saveToDisk(active, client.librarySourceKey)
+      publishSnapshot()
       logger.info({ count: songs.length }, '[library] refreshed')
     } catch {
       if (!signal.aborted) logger.error('[library] refresh failed')
@@ -113,10 +122,24 @@ export const library = {
     refresh(false)
   },
 
+  onSnapshot(listener: (songs: readonly NavidromeSong[]) => void): () => void {
+    snapshotListeners.add(listener)
+    return () => { snapshotListeners.delete(listener) }
+  },
+
+  mappingsChanged(): void { publishSnapshot() },
+
+  stop(): void {
+    closing = true
+    state.abort.abort()
+    snapshotListeners.clear()
+  },
+
   /** Forget even password-only changes, while an old in-flight refresh winds down. */
   connectionChanged(): void {
     state.abort.abort()
     state = emptyState()
+    publishSnapshot()
     try {
       fs.rmSync(CACHE_FILE, { force: true })
     } catch {

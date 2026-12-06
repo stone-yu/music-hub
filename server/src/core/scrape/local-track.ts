@@ -72,17 +72,31 @@ export interface LocalTrackMetadata extends TagValues {
   capabilities: ReturnType<typeof trackCapabilities>
 }
 
+const DIAGNOSTICS = {
+  tool_missing: '未找到媒体工具。',
+  tool_start_failed: '无法启动媒体工具。',
+  descriptor_unavailable: '媒体工具无法打开已验证的文件描述符。',
+  unsupported_format: '该音频容器格式不在支持列表中。',
+  invalid_media: '无法识别音频容器，或文件已损坏。',
+  probe_timeout: '元数据探测超时。',
+  probe_output_too_large: '元数据探测结果超过大小限制。',
+  probe_invalid_response: '媒体工具返回的元数据格式无效。',
+  no_audio_stream: '未检测到音频流。',
+  tool_failed: '媒体工具未能完成探测。',
+} as const
+export type LocalTrackDiagnostic = keyof typeof DIAGNOSTICS
+
 export class LocalTrackError extends Error {
-  constructor(readonly statusCode: number, readonly code: string, message: string) {
-    super(message)
+  constructor(readonly statusCode: number, readonly code: string, message: string, readonly diagnostic?: LocalTrackDiagnostic) {
+    super(diagnostic ? `${message}${DIAGNOSTICS[diagnostic]}` : message)
   }
 }
 
-function error(code: 'invalid' | 'cover' | 'coverUnavailable' | 'unmapped' | 'notFound' | 'path' | 'conflict' | 'uneditable' | 'busy' | 'toolUnavailable' | 'probe' | 'remux' | 'preserve' | 'io'): LocalTrackError {
+function error(code: 'invalid' | 'cover' | 'coverUnavailable' | 'unmapped' | 'notFound' | 'path' | 'conflict' | 'uneditable' | 'busy' | 'toolUnavailable' | 'probe' | 'remux' | 'preserve' | 'io', diagnostic?: LocalTrackDiagnostic): LocalTrackError {
   const errors = {
     invalid: [400, 'invalid_metadata', '元数据请求无效，或包含不可编辑字段。'],
     cover: [400, 'invalid_cover', '封面须为有效的 JPEG 或 PNG，大小不超过 5 MiB，边长不超过 4096 像素。'],
-    coverUnavailable: [404, 'cover_unavailable', '没有可安全读取的内嵌 JPEG 或 PNG 封面。'],
+    coverUnavailable: [404, 'cover_unavailable', '没有可安全预览的内嵌封面。'],
     unmapped: [409, 'library_not_mapped', '尚未配置本地曲库目录映射，请先在设置中配置。'],
     notFound: [404, 'track_not_found', 'Navidrome 未返回这首歌。'],
     path: [404, 'local_track_unavailable', '无法安全定位本地音频，请检查曲库目录映射和文件。'],
@@ -95,7 +109,8 @@ function error(code: 'invalid' | 'cover' | 'coverUnavailable' | 'unmapped' | 'no
     preserve: [422, 'metadata_not_preserved', '无法确认所有未选标签和媒体流均被保留，未修改原件。'],
     io: [500, 'local_track_io', '本地音频文件操作失败，请检查文件和目录权限。'],
   } as const
-  return new LocalTrackError(...errors[code] as [number, string, string])
+  const [status, key, message] = errors[code]
+  return new LocalTrackError(status, key, message, diagnostic)
 }
 
 // Navidrome paths use slash separators; do not reinterpret case, backslashes,
@@ -156,7 +171,16 @@ function parseClientPath(value: unknown): string {
 const MAX_COVER_BYTES = 5 * 1024 * 1024
 export const MAX_COVER_BASE64_LENGTH = 4 * Math.ceil(MAX_COVER_BYTES / 3)
 const MAX_COVER_DIMENSION = 4096
+// Preview inputs may exceed the response/PATCH limits, but never reach the
+// decoder unbounded. The response and write limits are intentionally unchanged.
+const MAX_PREVIEW_SOURCE_BYTES = 16 * 1024 * 1024
+const MAX_PREVIEW_SOURCE_DIMENSION = 8192
+const MAX_PREVIEW_SOURCE_PIXELS = 32 * 1024 * 1024
+const PREVIEW_DIMENSION = 1600
 const COVER_MIME_TYPES = ['image/jpeg', 'image/png'] as const
+const PREVIEW_SOURCE_FORMATS = { mjpeg: 'jpeg', png: 'png', gif: 'gif', webp: 'webp' } as const
+type CoverPreviewStream = { index: number; format: (typeof PREVIEW_SOURCE_FORMATS)[keyof typeof PREVIEW_SOURCE_FORMATS] }
+type CoverResponse = { mimeType: typeof COVER_MIME_TYPES[number]; bytes: Buffer }
 function trackCapabilities(format: string | null, writable?: WriteFormat) {
   return {
     readableFields: READABLE_FIELDS,
@@ -222,6 +246,9 @@ const stageFlags = constants.O_CREAT | constants.O_EXCL | constants.O_RDWR | con
 const CACHE_SIZE = 128
 const CACHE_TTL_MS = 5 * 60_000
 const MAX_MEDIA_JOBS = 4
+const MAX_PROBE_OUTPUT_BYTES = 4 * 1024 * 1024
+const MAX_CACHED_PROBE_CHARS = 128 * 1024
+const MAX_PROBE_STDERR_BYTES = 8 * 1024
 let mediaJobs = 0
 
 async function validateCover(cover: Cover): Promise<{ width: number; height: number }> {
@@ -241,27 +268,83 @@ async function validateCover(cover: Cover): Promise<{ width: number; height: num
   }
 }
 
+async function makeCoverPreview(stream: CoverPreviewStream, bytes: Buffer): Promise<CoverResponse> {
+  if (mediaJobs >= MAX_MEDIA_JOBS) throw error('busy')
+  mediaJobs++
+  try {
+    const image = sharp(bytes, { failOn: 'warning', limitInputPixels: MAX_PREVIEW_SOURCE_PIXELS, pages: 1 })
+    const { format, width, height, pageHeight, pages, hasAlpha } = await image.metadata()
+    const frameHeight = pageHeight ?? height
+    if (format !== stream.format || !width || !frameHeight || width > MAX_PREVIEW_SOURCE_DIMENSION
+      || frameHeight > MAX_PREVIEW_SOURCE_DIMENSION || width * frameHeight > MAX_PREVIEW_SOURCE_PIXELS) throw error('coverUnavailable')
+    if ((format === 'jpeg' || format === 'png') && (pages ?? 1) === 1 && bytes.length <= MAX_COVER_BYTES
+      && width <= MAX_COVER_DIMENSION && frameHeight <= MAX_COVER_DIMENSION) {
+      await image.stats() // A parseable header alone does not prove the bytes can be decoded.
+      return { mimeType: format === 'jpeg' ? 'image/jpeg' : 'image/png', bytes }
+    }
+    // Only the first frame is used for a preview. Indexed PNG bounds the size
+    // for transparent art; JPEG keeps opaque photos compact.
+    const preview = image.rotate().resize(PREVIEW_DIMENSION, PREVIEW_DIMENSION, { fit: 'inside', withoutEnlargement: true })
+    const output = await (hasAlpha ? preview.png({ palette: true }) : preview.jpeg({ quality: 85 })).toBuffer()
+    if (!output.length || output.length > MAX_COVER_BYTES) throw error('coverUnavailable')
+    return { mimeType: hasAlpha ? 'image/png' : 'image/jpeg', bytes: output }
+  } catch {
+    throw error('coverUnavailable')
+  } finally {
+    mediaJobs--
+  }
+}
+
+function classifyProbeFailure(stderr: string): LocalTrackDiagnostic {
+  // Only finite categories cross the boundary. Raw stderr (including tag
+  // names, paths or URLs supplied by malformed media) is never returned/logged.
+  if (stderr.includes('Format not on whitelist')) return 'unsupported_format'
+  if (stderr.split('\n').some(line => line.startsWith(`${FD_INPUT}: `)
+    && /: (Permission denied|No such file or directory|Bad file descriptor|Operation not permitted)\s*$/u.test(line))) return 'descriptor_unavailable'
+  if (/Invalid data found when processing input|Invalid frame size|Failed to read frame size|Could not find codec parameters|moov atom not found/u.test(stderr)) return 'invalid_media'
+  return 'tool_failed'
+}
+
 async function runMediaBytes(tool: MediaTool, args: string[], fds: number[], limit = 2 * 1024 * 1024, extractingCover = false): Promise<Buffer> {
   if (mediaJobs >= MAX_MEDIA_JOBS) throw error('busy')
   mediaJobs++
   try {
     return await new Promise((resolve, reject) => {
-      const child = spawn(tool, args, { stdio: ['ignore', 'pipe', 'ignore', ...fds], windowsHide: true })
+      const probing = tool === 'ffprobe'
+      const child = spawn(tool, args, { stdio: ['ignore', 'pipe', probing ? 'pipe' : 'ignore', ...fds], windowsHide: true })
       const stdout: Buffer[] = []
+      const stderr: Buffer[] = []
       let size = 0
-      let stopped = false
-      const timer = setTimeout(() => { stopped = true; child.kill('SIGKILL') }, tool === 'ffprobe' || extractingCover ? 12_000 : 60_000)
+      let stderrSize = 0
+      let stopped: 'probe_timeout' | 'probe_output_too_large' | undefined
+      function stop(reason: NonNullable<typeof stopped>) {
+        if (!stopped) {
+          stopped = reason
+          child.kill('SIGKILL')
+        }
+      }
+      const timer = setTimeout(() => stop('probe_timeout'), probing || extractingCover ? 12_000 : 60_000)
       child.stdout!.on('data', (chunk: Buffer) => {
+        if (stopped) return
         size += chunk.byteLength
-        if (size > limit) { stopped = true; child.kill('SIGKILL') }
+        if (size > limit) stop('probe_output_too_large')
         else stdout.push(chunk)
       })
-      let unavailable = false
-      child.on('error', (err: NodeJS.ErrnoException) => { unavailable = err.code === 'ENOENT' })
+      child.stderr?.on('data', (chunk: Buffer) => {
+        const remaining = MAX_PROBE_STDERR_BYTES - stderrSize
+        if (remaining <= 0) return
+        const prefix = Buffer.from(chunk.subarray(0, remaining))
+        stderr.push(prefix)
+        stderrSize += prefix.byteLength
+      })
+      let startupFailure: 'tool_missing' | 'tool_start_failed' | undefined
+      child.on('error', (err: NodeJS.ErrnoException) => { startupFailure = err.code === 'ENOENT' ? 'tool_missing' : 'tool_start_failed' })
       child.on('close', code => {
         clearTimeout(timer)
-        if (!stopped && code === 0) resolve(Buffer.concat(stdout))
-        else reject(error(unavailable ? 'toolUnavailable' : extractingCover ? 'coverUnavailable' : tool === 'ffprobe' ? 'probe' : 'remux'))
+        if (startupFailure) reject(error('toolUnavailable', startupFailure))
+        else if (!stopped && code === 0) resolve(Buffer.concat(stdout, size))
+        else if (probing) reject(error('probe', stopped ?? classifyProbeFailure(Buffer.concat(stderr, stderrSize).toString('utf8'))))
+        else reject(error(extractingCover ? 'coverUnavailable' : 'remux'))
       })
     })
   } finally {
@@ -270,7 +353,7 @@ async function runMediaBytes(tool: MediaTool, args: string[], fds: number[], lim
 }
 
 export async function runLocalMedia(tool: MediaTool, args: string[], fds: number[]): Promise<string> {
-  return (await runMediaBytes(tool, args, fds)).toString('utf8')
+  return (await runMediaBytes(tool, args, fds, tool === 'ffprobe' ? MAX_PROBE_OUTPUT_BYTES : undefined)).toString('utf8')
 }
 
 const identify = (stat: BigIntStats): string => `${stat.dev}:${stat.ino}`
@@ -343,15 +426,24 @@ const TAG_ALIASES: Partial<Record<TagField, string[]>> = {
   albumArtist: ['albumartist', 'album artist'], date: ['year'],
   trackNumber: ['tracknumber'], discNumber: ['discnumber'], trackTotal: ['totaltracks'], discTotal: ['totaldiscs'],
   isrc: ['tsrc'], lyricist: ['text'], language: ['tlan'], copyright: ['tcop'], publisher: ['tpub'],
+  lyrics: ['unsyncedlyrics', 'unsynced lyrics', 'unsynced_lyrics'],
   bpm: ['tbpm'], compilation: ['tcmp'],
 }
 // The MP3 muxer recognizes ID3 frame names. FLAC uses plain Vorbis comment keys.
 const MP3_NATIVE_KEYS: Partial<Record<TagField, string>> = {
   isrc: 'TSRC', lyricist: 'TEXT', language: 'TLAN', publisher: 'TPUB', bpm: 'TBPM', compilation: 'TCMP',
 }
-const aliases = (field: TagField): string[] => [TAG_KEYS[field], ...TAG_ALIASES[field] ?? []]
-const tagValue = (source: TagMap, field: TagField): string | null =>
-  aliases(field).map(key => source[key]).find(value => typeof value === 'string' && value !== '') ?? null
+function aliases(field: TagField, source?: TagMap, format?: string | null): string[] {
+  // FFprobe exposes real ID3 USLT as lyrics-<language> or
+  // lyrics-<description>-<language>, not necessarily as bare `lyrics`.
+  // Keep the matching scoped to MP3 and don't reinterpret SYLT or lyricist.
+  const available = field === 'lyrics' && format === 'mp3' && source ? Object.keys(source) : []
+  const uslt = available.filter(key => /^lyrics-(?:.+-)?[a-z]{3}$/su.test(key))
+  const bareLength = 'lyrics-eng'.length
+  return [TAG_KEYS[field], ...uslt.filter(key => key.length === bareLength), ...uslt.filter(key => key.length > bareLength), ...TAG_ALIASES[field] ?? []]
+}
+const tagValue = (source: TagMap, field: TagField, format?: string | null): string | null =>
+  aliases(field, source, format).map(key => source[key]).find(value => typeof value === 'string' && value !== '') ?? null
 
 function asPositive(value: unknown): number | null {
   const parsed = typeof value === 'string' && value.trim() ? Number(value) : value
@@ -360,10 +452,11 @@ function asPositive(value: unknown): number | null {
 
 function summarize(probe: ProbeResult) {
   const audio = probe.streams?.find(stream => stream.codec_type === 'audio')
-  if (!probe.format || !audio) throw error('probe')
+  if (!probe.format || !audio) throw error('probe', 'no_audio_stream')
+  const format = probe.format.format_name?.split(',')[0] ?? null
   const sourceTags = { ...lowerTags(audio.tags), ...lowerTags(probe.format.tags) }
   const tagEntries = FIELD_NAMES.map(field => {
-    const value = tagValue(sourceTags, field)
+    const value = tagValue(sourceTags, field, format)
     const pair = PAIRS.find(([, total]) => total === field)
     if (pair) return [field, asPositive(value ?? tagValue(sourceTags, pair[0])?.split('/')[1])]
     if (field === 'compilation') {
@@ -382,7 +475,7 @@ function summarize(probe: ProbeResult) {
     channels: asPositive(audio.channels),
     bitDepth: asPositive(audio.bits_per_raw_sample) ?? asPositive(audio.bits_per_sample),
     hasArtwork: probe.streams?.some(isArtwork) ?? false,
-    coverStream: coverForRead(probe),
+    coverPreviewStream: coverForRead(probe),
   }
 }
 
@@ -396,11 +489,13 @@ function asIndexSummary(value: unknown): Summary | undefined {
     const numeric = !Object.hasOwn(TAG_KEYS, field) || NUMERIC_FIELDS.has(field as TagField)
     if (numeric ? typeof item !== 'number' || !Number.isFinite(item) : typeof item !== 'string') return
   }
-  const cover = value.coverStream
+  // Old summaries with `coverStream` filtered these formats/sizes out. Reprobe
+  // rather than letting an old entry hide artwork after an upgrade.
+  const cover = value.coverPreviewStream
   if (cover !== null && (!row(cover) || typeof cover.index !== 'number' || !Number.isSafeInteger(cover.index) || cover.index < 0
-    || (cover.format !== 'jpeg' && cover.format !== 'png'))) return
+    || !Object.values(PREVIEW_SOURCE_FORMATS).some(format => format === cover.format))) return
   // Pick only schema fields instead of spreading arbitrary persisted properties.
-  return Object.fromEntries([...FIELD_NAMES, ...AUDIO_PROPERTIES, 'format', 'hasArtwork', 'coverStream']
+  return Object.fromEntries([...FIELD_NAMES, ...AUDIO_PROPERTIES, 'format', 'hasArtwork', 'coverPreviewStream']
     .map(key => [key, value[key]])) as Summary
 }
 
@@ -511,8 +606,11 @@ function tagsForWrite(probe: ProbeResult, tags: Tags, format: WriteFormat): Map<
   const existing = lowerTags(probe.format?.tags)
   const result = new Map<string, string>()
   function assign(field: TagField, value: string, key: string = TAG_KEYS[field]) {
-    for (const alias of aliases(field)) {
-      if (alias !== key.toLowerCase() && Object.hasOwn(existing, alias)) result.set(alias, '')
+    for (const alias of aliases(field, existing, format)) {
+      if (alias !== key.toLowerCase() && Object.hasOwn(existing, alias)) {
+        if (/[=\u0000-\u001f\u007f]/u.test(alias)) throw error('preserve')
+        result.set(alias, '')
+      }
     }
     result.set(key, value)
   }
@@ -552,12 +650,15 @@ function isArtwork(stream: ProbeStream): boolean {
   return stream.codec_type === 'video' && stream.disposition?.attached_pic === 1
 }
 
-function coverForRead(probe: ProbeResult): { index: number; format: Cover['format'] } | null {
+function coverForRead(probe: ProbeResult): CoverPreviewStream | null {
   const streams = probe.streams ?? []
-  const candidates = streams.flatMap((s, index) => isArtwork(s) && s.width && s.height
-    && s.width <= MAX_COVER_DIMENSION && s.height <= MAX_COVER_DIMENSION && s.width > 0 && s.height > 0
-    && (s.codec_name === 'mjpeg' || s.codec_name === 'png')
-    ? [{ index, format: s.codec_name === 'mjpeg' ? 'jpeg' as const : 'png' as const }] : [])
+  const candidates = streams.flatMap((stream, index) => {
+    const { codec_name: codec, width, height } = stream
+    if (!isArtwork(stream) || !width || !height || width < 1 || height < 1 || width > MAX_PREVIEW_SOURCE_DIMENSION
+      || height > MAX_PREVIEW_SOURCE_DIMENSION || width * height > MAX_PREVIEW_SOURCE_PIXELS
+      || !codec || !Object.hasOwn(PREVIEW_SOURCE_FORMATS, codec)) return []
+    return [{ index, format: PREVIEW_SOURCE_FORMATS[codec as keyof typeof PREVIEW_SOURCE_FORMATS] }]
+  })
   return candidates.find(candidate => isFrontCover(streams[candidate.index])) ?? candidates[0] ?? null
 }
 
@@ -591,7 +692,9 @@ function mediaShape(probe: ProbeResult, omitIndex = -1) {
 
 function verifiedStage(source: ProbeResult, staged: ProbeResult, tags: Tags, assignments: Map<string, string>, cover?: ReturnType<typeof coverStreams>): Summary {
   const summary = summarize(staged)
-  const ignored = new Set(FIELD_NAMES.filter(field => Object.hasOwn(tags, field)).flatMap(aliases))
+  const sourceFormat = source.format?.format_name?.split(',')[0]
+  const ignored = new Set(FIELD_NAMES.filter(field => Object.hasOwn(tags, field))
+    .flatMap(field => aliases(field, lowerTags(source.format?.tags), sourceFormat)))
   const prior = summarize(source)
   const stagedTags = lowerTags(staged.format?.tags)
   for (const [number, total] of PAIRS) {
@@ -641,6 +744,7 @@ export class LocalTrackService {
   private readonly cache = new Map<string, { fingerprint: string; expires: number; summary: Summary }>()
   private readonly probes = new Map<string, Promise<{ raw: ProbeResult; summary: Summary }>>()
   private readonly recentProbes = new Map<string, { expires: number; raw: ProbeResult }>()
+  private readonly largeProbes = new WeakSet<ProbeResult>()
   private readonly writes = new Set<string>()
   private readonly runMedia: MediaRunner
 
@@ -701,7 +805,13 @@ export class LocalTrackService {
       '-v', 'error', ...INPUT_OPTIONS, '-show_format', '-show_streams', '-show_chapters',
       '-show_data_hash', 'sha256', '-of', 'json', '-i', FD_INPUT,
     ], [fd])
-    try { return JSON.parse(output) as ProbeResult } catch { throw error('probe') }
+    let parsed: unknown
+    try { parsed = JSON.parse(output) } catch { throw error('probe', 'probe_invalid_response') }
+    if (!row(parsed) || (parsed.streams !== undefined && (!Array.isArray(parsed.streams) || !parsed.streams.every(row)))
+      || (parsed.format !== undefined && !row(parsed.format))) throw error('probe', 'probe_invalid_response')
+    const probe = parsed as ProbeResult
+    if (output.length > MAX_CACHED_PROBE_CHARS) this.largeProbes.add(probe)
+    return probe
   }
 
   private async streamHashes(fd: number, count: number): Promise<string[]> {
@@ -718,18 +828,23 @@ export class LocalTrackService {
     })
   }
 
-  private remember(track: OpenTrack, fingerprint: string, summary: Summary, raw: ProbeResult): void {
+  private remember(track: OpenTrack, fingerprint: string, summary: Summary, raw?: ProbeResult): void {
     this.cache.delete(track.visiblePath)
-    this.cache.set(track.visiblePath, { fingerprint, summary, expires: Date.now() + CACHE_TTL_MS })
-    if (this.cache.size > CACHE_SIZE) this.cache.delete(this.cache.keys().next().value!)
-    this.recentProbes.delete(fingerprint)
-    this.recentProbes.set(fingerprint, { raw, expires: Date.now() + CACHE_TTL_MS })
-    // Full FFprobe output is kept only in a smaller, ephemeral write-verification cache.
-    if (this.recentProbes.size > 8) this.recentProbes.delete(this.recentProbes.keys().next().value!)
+    const textSize = Object.values(summary).reduce<number>((total, value) => total + (typeof value === 'string' ? value.length : 0), 0)
+    if (textSize <= MAX_CACHED_PROBE_CHARS) {
+      this.cache.set(track.visiblePath, { fingerprint, summary, expires: Date.now() + CACHE_TTL_MS })
+      if (this.cache.size > CACHE_SIZE) this.cache.delete(this.cache.keys().next().value!)
+    }
+    if (raw && !this.largeProbes.has(raw)) {
+      this.recentProbes.delete(fingerprint)
+      this.recentProbes.set(fingerprint, { raw, expires: Date.now() + CACHE_TTL_MS })
+      // Full probe output is retained only for recent foreground reads and writes.
+      if (this.recentProbes.size > 8) this.recentProbes.delete(this.recentProbes.keys().next().value!)
+    }
     try { this.deps.index?.put(indexKey(track.visiblePath), indexFingerprint(track), summary) } catch { /* loss of cache must not fail reads or a completed write */ }
   }
 
-  private result(loc: LocatedTrack, stat: BigIntStats, fingerprint: string, { coverStream: _coverStream, ...summary }: Summary): LocalTrackMetadata {
+  private result(loc: LocatedTrack, stat: BigIntStats, fingerprint: string, { coverPreviewStream: _coverPreviewStream, ...summary }: Summary): LocalTrackMetadata {
     const { relative, track } = loc
     const localDisplayPath = path.relative(this.deps.dataRoot, track.visiblePath).split(path.sep).join('/')
     const writable = writableType(relative, summary, stat)
@@ -751,7 +866,31 @@ export class LocalTrackService {
     return this.readLocated(this.locateClient(body))
   }
 
-  private async readSummary(loc: LocatedTrack, fingerprint: string): Promise<Summary> {
+  /** Warm the same verified index as a user read, with foreground operations taking priority. */
+  async warmByPath(songPath: string, signal: AbortSignal): Promise<'done' | 'busy' | 'unavailable'> {
+    if (signal.aborted || !this.deps.index) return 'unavailable'
+    if (mediaJobs > 0 || this.writes.size > 0 || this.probes.size > 0) return 'busy'
+    let loc: LocatedTrack | undefined
+    try {
+      loc = this.locatePath(songPath)
+      const { track } = loc
+      await this.readSummary(loc, fingerprintOf(track.visiblePath, track.stat, loc.key), signal)
+      return 'done'
+    } catch (err) {
+      if (err instanceof LocalTrackError) {
+        if (err.code === 'media_busy') return 'busy'
+        if (err.code === 'media_tool_unavailable' || err.code === 'library_not_mapped') return 'unavailable'
+      }
+      return 'done' // a missing, changed or unprobeable file must not stall the plan
+    } finally {
+      if (loc) {
+        closeSync(loc.track.sourceFd)
+        closeSync(loc.track.directoryFd)
+      }
+    }
+  }
+
+  private async readSummary(loc: LocatedTrack, fingerprint: string, warmSignal?: AbortSignal): Promise<Summary> {
     const { track } = loc
     this.verify(loc)
     const cached = this.cache.get(track.visiblePath)
@@ -774,7 +913,9 @@ export class LocalTrackService {
     }
     const { raw, summary } = await probe
     this.verify(loc)
-    if (created) this.remember(track, fingerprint, summary, raw)
+    if (created && !warmSignal?.aborted) {
+      this.remember(track, fingerprint, summary, warmSignal ? undefined : raw)
+    }
     return summary
   }
 
@@ -791,7 +932,7 @@ export class LocalTrackService {
     }
   }
 
-  async readCover(id: string): Promise<{ mimeType: typeof COVER_MIME_TYPES[number]; bytes: Buffer }> {
+  async readCover(id: string): Promise<CoverResponse> {
     return this.readCoverLocated(await this.locate(id))
   }
 
@@ -804,18 +945,15 @@ export class LocalTrackService {
     try {
       const summary = await this.readSummary(loc, fingerprintOf(track.visiblePath, track.stat, loc.key))
       this.verify(loc)
-      const cover = summary.coverStream
+      const cover = summary.coverPreviewStream
       if (!cover || !trackCapabilities(summary.format).cover.read) throw error('coverUnavailable')
       const bytes = await runMediaBytes('ffmpeg', [
         '-v', 'error', '-nostdin', ...INPUT_OPTIONS, '-i', FD_INPUT,
         '-map', `0:${cover.index}`, '-frames:v', '1', '-c:v', 'copy', '-f', 'image2pipe', 'pipe:1',
-      ], [track.sourceFd], MAX_COVER_BYTES, true)
-      try { await validateCover({ ...cover, bytes }) } catch (err) {
-        if (err instanceof LocalTrackError && err.code === 'invalid_cover') throw error('coverUnavailable')
-        throw err
-      }
+      ], [track.sourceFd], MAX_PREVIEW_SOURCE_BYTES, true)
+      const preview = await makeCoverPreview(cover, bytes)
       this.verify(loc)
-      return { mimeType: cover.format === 'jpeg' ? 'image/jpeg' : 'image/png', bytes }
+      return preview
     } finally {
       closeSync(track.sourceFd)
       closeSync(track.directoryFd)

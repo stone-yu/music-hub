@@ -11,6 +11,7 @@ import path from 'node:path'
 import { test, type TestContext } from 'node:test'
 import Fastify from 'fastify'
 import Database from 'better-sqlite3'
+import sharp from 'sharp'
 import { createSession, destroySession, SESSION_COOKIE } from '../src/core/auth/index.js'
 import { config } from '../src/core/config.js'
 import { createLocalTrackIndex } from '../src/core/db/local-track-index.js'
@@ -498,6 +499,114 @@ test('concurrent reads share a probe, retry failures, and do not reuse a changed
   assert.notEqual((await fresh).fingerprint, first.fingerprint)
 })
 
+// Build real ID3 frames rather than passing `-metadata lyrics=...`, which
+// FFmpeg's MP3 muxer can store as a custom TXXX frame instead of a true USLT.
+function withID3Frames(file: string, version: 3 | 4, frames: [string, Buffer][]) {
+  const synchsafe = (size: number) => Buffer.from([21, 14, 7, 0].map(shift => (size >> shift) & 127))
+  const original = readFileSync(file)
+  assert.equal(original.subarray(0, 3).toString(), 'ID3')
+  const originalTagLength = original.subarray(6, 10).reduce((size, byte) => (size << 7) | byte, 0)
+  const payload = Buffer.concat(frames.map(([type, data]) => {
+    const size = version === 4 ? synchsafe(data.length) : Buffer.alloc(4)
+    if (version === 3) size.writeUInt32BE(data.length)
+    return Buffer.concat([Buffer.from(type), size, Buffer.alloc(2), data])
+  }))
+  writeFileSync(file, Buffer.concat([Buffer.from([73, 68, 51, version, 0, 0]), synchsafe(payload.length),
+    payload, original.subarray(10 + originalTagLength)]))
+}
+
+for (const version of [3, 4] as const) {
+  test(`reads real ID3v2.${version} USLT on both paths and manages the alias only on explicit lyrics edits`, media, async t => {
+    const f = fixture(t)
+    f.generate()
+    const lyrics = '文件里的歌词\n日本語の歌詞'
+    const description = version === 3 ? '' : 'Song-words'
+    const frame = version === 3
+      ? Buffer.concat([Buffer.from([1]), Buffer.from('zho'), Buffer.from(`\uFEFF${description}\0\uFEFF${lyrics}`, 'utf16le')])
+      : Buffer.concat([Buffer.from([3]), Buffer.from(`zho${description}\0${lyrics}`, 'utf8')])
+    const alternate = Buffer.concat([Buffer.from([3]), Buffer.from('UNSYNCED_LYRICS\0Alternate text')])
+    withID3Frames(f.file, version, [['USLT', frame], ['TXXX', alternate]])
+    const tags = ffprobe(f.file).format.tags
+    assert.equal(tags[description ? `lyrics-${description}-zho` : 'lyrics-zho'], lyrics)
+    const service = new LocalTrackService(f.setup)
+    const before = await service.read('song-1')
+    assert.equal(before.lyrics, lyrics)
+    assert.equal((await service.readByPath({ path: `${remotePrefix}/${f.songPath}` })).lyrics, lyrics)
+
+    const original = readFileSync(f.file)
+    await assert.rejects(service.update('song-1', { fingerprint: before.fingerprint, tags: { title: 'Do not lose the native frame' } }), expectCode('metadata_not_preserved'))
+    assert.deepEqual(readFileSync(f.file), original)
+    const nextLyrics = version === 3 ? null : '显式替换\n第二行'
+    await service.update('song-1', { fingerprint: before.fingerprint, tags: { lyrics: nextLyrics } })
+    assert.equal((await new LocalTrackService(f.setup).read('song-1')).lyrics, nextLyrics)
+    const afterTags = ffprobe(f.file).format.tags ?? {}
+    assert.equal(afterTags[description ? `lyrics-${description}-zho` : 'lyrics-zho'], undefined)
+    assert.equal(afterTags.UNSYNCED_LYRICS, undefined)
+  })
+}
+
+for (const key of ['LYRICS', 'UNSYNCEDLYRICS', 'UNSYNCED LYRICS']) {
+  test(`reads and clears the ${key} FLAC Vorbis comment`, media, async t => {
+    const f = fixture(t, 'flac')
+    const lyrics = '[00:01.25] 第一行\n[00:02.50] Second line'
+    command('ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'sine=d=0.5', '-metadata', `${key}=${lyrics}`,
+      '-metadata', 'LYRICIST=Not lyrics', f.file)
+    const service = new LocalTrackService(f.setup)
+    const before = await service.read('song-1')
+    assert.equal(before.lyrics, lyrics)
+    assert.equal(before.lyricist, 'Not lyrics')
+    await service.update('song-1', { fingerprint: before.fingerprint, tags: { lyrics: null } })
+    const after = await new LocalTrackService(f.setup).read('song-1')
+    assert.equal(after.lyrics, null)
+    assert.equal(after.lyricist, 'Not lyrics')
+  })
+}
+
+test('does not mistake opaque SYLT frames, lyricist, or a sidecar for file lyrics', media, async t => {
+  const f = fixture(t)
+  f.generate()
+  const timestampedLine = Buffer.concat([Buffer.from([3]), Buffer.from('eng'), Buffer.from([2, 1, 0]),
+    Buffer.from('Opaque synced text\0'), Buffer.from([0, 0, 4, 210])])
+  withID3Frames(f.file, 4, [['SYLT', timestampedLine], ['TEXT', Buffer.concat([Buffer.from([3]), Buffer.from('Songwriter')])]])
+  writeFileSync(`${f.file.slice(0, -4)}.lrc`, '[00:01.00] Not an embedded tag')
+  const service = new LocalTrackService(f.setup)
+  const before = await service.read('song-1')
+  assert.equal(before.lyrics, null)
+  assert.equal(before.lyricist, 'Songwriter')
+  const original = readFileSync(f.file)
+  await assert.rejects(service.update('song-1', { fingerprint: before.fingerprint, tags: { lyrics: 'Do not discard opaque data' } }), expectCode('metadata_not_preserved'))
+  assert.deepEqual(readFileSync(f.file), original)
+})
+
+test('reads an MP3 with legitimate metadata over the old stdout limit and still enforces a hard cap', media, async t => {
+  const f = fixture(t)
+  f.generate()
+  const tag = (size: number) => Buffer.concat([Buffer.from([3]), Buffer.from('XFREEFORM\0'), Buffer.alloc(size, 'x')])
+  const title = Buffer.concat([Buffer.from([3]), Buffer.from('Large tag fixture')])
+  withID3Frames(f.file, 4, [['TIT2', title], ['TXXX', tag(2_250_000)]])
+  let probes = 0
+  const service = new LocalTrackService({ ...f.setup, runMedia(...args) { probes++; return runLocalMedia(...args) } })
+  assert.equal((await service.read('song-1')).title, 'Large tag fixture')
+  assert.equal((await service.readByPath({ path: `${remotePrefix}/${f.songPath}` })).title, 'Large tag fixture')
+  assert.equal(probes, 1)
+
+  withID3Frames(f.file, 4, [['TIT2', title], ['TXXX', tag(4 * 1024 * 1024)]])
+  await assert.rejects(service.read('song-1'), { code: 'probe_failed', diagnostic: 'probe_output_too_large' })
+})
+
+test('classifies corrupt media and unsupported demuxers without returning FFprobe output', media, async t => {
+  const invalid = fixture(t)
+  writeFileSync(invalid.file, 'not audio; mock secret')
+  await assert.rejects(new LocalTrackService(invalid.setup).read('song-1'), {
+    code: 'probe_failed', diagnostic: 'invalid_media',
+  })
+  const unsupported = fixture(t, 'mka')
+  command('ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'sine=d=0.5', '-c:a', 'flac', unsupported.file)
+  await assert.rejects(new LocalTrackService(unsupported.setup).read('song-1'), {
+    code: 'probe_failed', diagnostic: 'unsupported_format',
+  })
+})
+
 for (const format of ['mp3', 'flac']) {
   test(`explicit ${format} PATCH replaces the same path and keeps unselected tags, audio and cover`, media, async t => {
     const f = fixture(t, format, { cover: true })
@@ -741,6 +850,34 @@ test('reopens the SQLite metadata index without media probes and revalidates pat
   assert.equal(probes, 3)
 })
 
+test('background warming shares the persistent verified index with both clients', media, async t => {
+  const f = fixture(t, 'flac')
+  f.generate()
+  const db = new Database(':memory:')
+  t.after(() => db.close())
+  const index = createLocalTrackIndex(() => db)
+  let probes = 0
+  const runMedia: NonNullable<LocalTrackDependencies['runMedia']> = (tool, args, fds) => {
+    if (tool === 'ffprobe') probes++
+    return runLocalMedia(tool, args, fds)
+  }
+  const remotePath = `${remotePrefix}/${f.songPath}`
+  const config = { ...f.setup, runMedia, index }
+  const warmer = new LocalTrackService(config)
+  const controller = new AbortController()
+  assert.equal(await warmer.warmByPath(remotePath, controller.signal), 'done')
+  assert.equal(probes, 1)
+  const reader = new LocalTrackService(config)
+  const web = await reader.read('song-1')
+  const client = await reader.readByPath({ path: remotePath })
+  assert.equal(web.title, client.title)
+  assert.equal(probes, 1, 'both clients reuse the warmed result')
+  chmodSync(f.file, 0o640)
+  const changed = await reader.readByPath({ path: remotePath })
+  assert.notEqual(changed.fingerprint, client.fingerprint)
+  assert.equal(probes, 2)
+})
+
 test('metadata index replaces the entry for each path and bounds row and payload count', t => {
   const db = new Database(':memory:')
   t.after(() => db.close())
@@ -794,6 +931,95 @@ test('APPKEY can discover capabilities and read and safely replace embedded artw
     assert.equal(response.headers['x-content-type-options'], 'nosniff')
     assert.equal(response.headers['cache-control'], 'no-store')
     assert.deepEqual(response.rawPayload, Buffer.from(cover.base64, 'base64'))
+  }
+})
+
+function embedCover(file: string, image: string) {
+  command('ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'sine=frequency=404:sample_rate=44100:d=0.3',
+    '-i', image, '-map', '0:a', '-map', '1:v:0', '-c:v', 'copy', '-disposition:v', 'attached_pic',
+    '-metadata:s:v', 'comment=Cover (front)', file)
+}
+
+for (const format of ['mp3', 'flac']) {
+  test(`${format} previews embedded PNG above either response limit without changing the file`, media, async t => {
+    const f = fixture(t, format)
+    const app = await clientApp(t, new LocalTrackService(f.setup))
+    const headers = { 'x-api-key': testApiKey, accept: 'image/jpeg, image/png' }
+    const payload = { path: `${remotePrefix}/${f.songPath}` }
+    const request = () => app.inject({ method: 'POST', url: clientCoverUrl, headers, payload })
+    const wide = path.join(f.dataRoot, 'wide.png')
+    const heavy = path.join(f.dataRoot, 'heavy.png')
+    command('ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=c=orange:s=4200x32:r=1',
+      '-frames:v', '1', '-threads', '1', wide)
+    command('ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'nullsrc=size=2000x2000,format=rgb24,noise=alls=100:allf=u:all_seed=42',
+      '-frames:v', '1', '-threads', '1', heavy)
+    assert.ok(statSync(wide).size < 5 * 1024 * 1024)
+    assert.ok(statSync(heavy).size > 5 * 1024 * 1024)
+    for (const image of [wide, heavy]) {
+      embedCover(f.file, image)
+      const before = readFileSync(f.file)
+      const metadata = await app.inject({ method: 'POST', url: clientReadUrl, headers, payload })
+      assert.equal(metadata.json().hasArtwork, true)
+      for (const response of [await request(), await app.inject('/api/v1/local-tracks/song-1/cover')]) {
+        assert.equal(response.statusCode, 200, response.body)
+        assert.equal(response.headers['content-type'], 'image/jpeg')
+        assert.equal(response.headers['cache-control'], 'no-store')
+        assert.equal(response.headers['x-content-type-options'], 'nosniff')
+        assert.ok(response.rawPayload.length <= 5 * 1024 * 1024)
+        const { format: actual, width, height } = await sharp(response.rawPayload).metadata()
+        assert.equal(actual, 'jpeg')
+        assert.ok(width! > 0 && height! > 0 && width! <= 4096 && height! <= 4096)
+      }
+      assert.deepEqual(readFileSync(f.file), before)
+    }
+  })
+}
+
+test('MP3 GIF artwork becomes a transparent PNG preview even with a v2.0.2 cached summary', media, async t => {
+  const f = fixture(t)
+  const gif = path.join(f.dataRoot, 'cover.gif')
+  await sharp({ create: { width: 32, height: 24, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } }).gif().toFile(gif)
+  embedCover(f.file, gif)
+  const streams = ffprobe(f.file).streams
+  assert.equal(streams[1].codec_name, 'gif')
+  assert.equal(streams[1].disposition.attached_pic, 1)
+  const db = new Database(':memory:')
+  t.after(() => db.close())
+  const index = createLocalTrackIndex(() => db)
+  assert.equal((await new LocalTrackService({ ...f.setup, index }).read('song-1')).hasArtwork, true)
+  // The previous release recorded that an image exists, but no suitable stream.
+  db.exec(`UPDATE local_track_metadata_index SET summary = json_set(json_remove(summary, '$.coverPreviewStream'), '$.coverStream', null)`)
+  const app = await clientApp(t, new LocalTrackService({ ...f.setup, index }))
+  const response = await app.inject({ method: 'POST', url: clientCoverUrl,
+    headers: { 'x-api-key': testApiKey }, payload: { path: `${remotePrefix}/${f.songPath}` } })
+  assert.equal(response.statusCode, 200, response.body)
+  assert.equal(response.headers['content-type'], 'image/png')
+  const image = sharp(response.rawPayload)
+  const { format, width, height, hasAlpha } = await image.metadata()
+  assert.deepEqual({ format, width, height, hasAlpha }, { format: 'png', width: 32, height: 24, hasAlpha: true })
+  assert.equal((await image.raw().toBuffer())[3], 0)
+})
+
+test('cover preview rejects inputs beyond the source limits without changing the track', media, async t => {
+  const f = fixture(t)
+  const wide = path.join(f.dataRoot, 'wide.png')
+  command('ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=c=orange:s=8194x8:r=1',
+    '-frames:v', '1', '-threads', '1', wide)
+  const heavy = path.join(f.dataRoot, 'heavy.png')
+  command('ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'nullsrc=size=3200x2400,format=rgb24,noise=alls=100:allf=u:all_seed=42',
+    '-frames:v', '1', '-threads', '1', heavy)
+  assert.ok(statSync(heavy).size > 16 * 1024 * 1024)
+  const app = await clientApp(t, new LocalTrackService(f.setup))
+  for (const image of [wide, heavy]) {
+    embedCover(f.file, image)
+    const before = createHash('sha256').update(readFileSync(f.file)).digest('hex')
+    const response = await app.inject({ method: 'POST', url: clientCoverUrl,
+      headers: { 'x-api-key': testApiKey }, payload: { path: `${remotePrefix}/${f.songPath}` } })
+    assert.equal(response.statusCode, 404, response.body)
+    assert.equal(response.json().code, 'cover_unavailable')
+    assert.equal(response.headers['cache-control'], 'no-store')
+    assert.ok(!response.body.includes(f.file))
+    assert.equal(createHash('sha256').update(readFileSync(f.file)).digest('hex'), before)
   }
 })
 

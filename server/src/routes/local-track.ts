@@ -1,47 +1,11 @@
-import { randomUUID } from 'node:crypto'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
-import { config, MUSIC_DIR } from '../core/config.js'
-import { localTrackIndex } from '../core/db/local-track-index.js'
 import { library } from '../core/library/cache.js'
 import { navidromeClient, type NavidromeClient } from '../core/navidrome/client.js'
-import { LocalTrackError, LocalTrackService, localTrackCapabilities, MAX_COVER_BASE64_LENGTH } from '../core/scrape/local-track.js'
+import { localTrackService, lookupSong } from '../core/scrape/local-track-service.js'
+import { LocalTrackError, type LocalTrackService, localTrackCapabilities, MAX_COVER_BASE64_LENGTH } from '../core/scrape/local-track.js'
 import { canViewApiRecords, isKeyCall, requireApiKey } from './auth.js'
 
 type SongClient = Pick<NavidromeClient, 'getSong'>
-const activeClient = () => navidromeClient
-const songLookups = new WeakMap<SongClient, Map<string, ReturnType<SongClient['getSong']>>>()
-
-async function lookupSong(id: string, getClient: () => SongClient = activeClient) {
-  const client = getClient()
-  let pending = songLookups.get(client)
-  if (!pending) { pending = new Map(); songLookups.set(client, pending) }
-  // The sheet requests both the upstream path and metadata; share only the in-flight lookup.
-  let request = pending.get(id)
-  if (!request) {
-    const lookups = pending
-    request = client.getSong(id).finally(() => { lookups.delete(id) })
-    pending.set(id, request)
-  }
-  const song = await request
-  if (client !== getClient()) throw new LocalTrackError(409, 'file_changed', 'Navidrome 连接已变化，请重试。')
-  return song
-}
-
-let currentClient = navidromeClient
-let connectionRevision = randomUUID()
-const service = new LocalTrackService({
-  dataRoot: MUSIC_DIR,
-  getMappings: () => {
-    if (currentClient !== navidromeClient) {
-      currentClient = navidromeClient
-      connectionRevision = randomUUID()
-    }
-    const { libraryMappings, libraryLocalDir: localDir, libraryRemoteDir: remoteDir } = config.scrape
-    return { mappings: libraryMappings ?? (localDir && remoteDir ? [{ localDir, remoteDir }] : []), revision: connectionRevision }
-  },
-  getSongPath: lookupSong,
-  index: localTrackIndex,
-})
 
 interface TrackRouteOptions {
   localTrackService?: Pick<LocalTrackService, 'read' | 'update' | 'readByPath' | 'updateByPath' | 'readCover' | 'readCoverByPath'>
@@ -59,7 +23,7 @@ const clientMetadataOptions = {
 }
 
 export async function localTrackRoutes(app: FastifyInstance, options: TrackRouteOptions = {}): Promise<void> {
-  const tracks = options.localTrackService ?? service
+  const tracks = options.localTrackService ?? localTrackService
   let scanTimer: ReturnType<typeof setTimeout> | undefined
   const scheduleScan = (client: typeof navidromeClient, delay = 400): void => {
     if (scanTimer) clearTimeout(scanTimer)
@@ -79,7 +43,9 @@ export async function localTrackRoutes(app: FastifyInstance, options: TrackRoute
     } catch (err) {
       const candidate = attemptedPath?.()
       const details = candidate ? { localAttemptPath: candidate } : {}
-      if (err instanceof LocalTrackError) return reply.code(err.statusCode).send({ error: err.message, code: err.code, ...details })
+      if (err instanceof LocalTrackError) return reply.code(err.statusCode).send({
+        error: err.message, code: err.code, ...(err.diagnostic ? { diagnostic: err.diagnostic } : {}), ...details,
+      })
       return reply.code(500).send({ error: '本地音频元数据操作失败。', code: 'local_track_io', ...details })
     }
   }

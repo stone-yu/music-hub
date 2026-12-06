@@ -30,6 +30,8 @@ import { sourceEngine } from './core/source-engine/index.js'
 import { downloadQueue } from './core/download/queue.js'
 import { wireEvents } from './core/events.js'
 import { library } from './core/library/cache.js'
+import { createMetadataWarmer, selectWarmPaths } from './core/library/metadata-warmer.js'
+import { getLocalTrackMappings, localTrackService } from './core/scrape/local-track-service.js'
 
 async function main(): Promise<void> {
   const app = Fastify({ loggerInstance: logger })
@@ -39,7 +41,21 @@ async function main(): Promise<void> {
   wireEvents() // Subscribe before resumed downloads can finish.
   downloadQueue.init()
 
-  // 曲库缓存：从磁盘加载快照，有快照则后台异步刷新（不阻塞启动）
+  // Reuse the ordinary library refresh to warm a bounded set of mapped files.
+  if (process.env.RO_METADATA_WARMING !== '0') {
+    const warmer = createMetadataWarmer((file, signal) => localTrackService.warmByPath(file, signal))
+    const unsubscribe = library.onSnapshot(songs => {
+      const { mappings, revision } = getLocalTrackMappings()
+      warmer.replace(JSON.stringify([revision, mappings]), selectWarmPaths(songs, mappings))
+    })
+    app.addHook('preClose', async () => {
+      unsubscribe()
+      library.stop()
+      await warmer.stop()
+    })
+  } else {
+    app.addHook('preClose', async () => { library.stop() })
+  }
   library.init()
 
   await app.register(fastifyMultipart, { limits: { fileSize: 5 * 1024 * 1024 } })
