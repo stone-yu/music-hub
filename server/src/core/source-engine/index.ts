@@ -7,6 +7,7 @@
  * - musicUrl 按音质降级链调用：flac24bit → flac → 320k → 128k
  * - chokidar 式热重载（fs.watch 简化实现，去抖 500ms）
  */
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -16,7 +17,9 @@ import { config } from '../config.js'
 import { logger } from '../logger.js'
 import type { InitedSources, LyricInfo, Quality, ScriptInfo, SourceAction } from './lx-env.js'
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url))
+const workerFile = fileURLToPath(new URL(
+  import.meta.url.endsWith('.ts') ? './sandbox-worker.ts' : './sandbox-worker.js', import.meta.url,
+))
 
 export const QUALITY_FALLBACK: Quality[] = ['flac24bit', 'flac', '320k', '128k']
 
@@ -40,6 +43,20 @@ interface WorkerBox {
   worker: Worker
   calls: Map<number, PendingCall>
   nextId: number
+  digest: string
+}
+
+export interface SourceImportResult {
+  source: LoadedSource
+  created: boolean
+}
+
+function scriptDigest(bytes: Buffer): string {
+  return createHash('sha256').update(bytes).digest('hex')
+}
+
+function errorCode(err: unknown): string | undefined {
+  return (err as NodeJS.ErrnoException)?.code
 }
 
 /** 解析音源脚本头部 @field 注释 */
@@ -63,15 +80,36 @@ export class SourceEngine extends EventEmitter {
   private workers = new Map<string, WorkerBox>()
   private reloadTimer: NodeJS.Timeout | null = null
   private watcher: fs.FSWatcher | null = null
+  private mutations = Promise.resolve()
+
+  constructor(private readonly options: { dir?: string; hotReload?: boolean } = {}) {
+    super()
+  }
+
+  private get dir(): string {
+    return this.options.dir ?? config.sources.dir
+  }
+
+  // Serialize imports (including duplicate detection) and reloads so they cannot race a worker replacement.
+  private mutate<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.mutations.then(operation)
+    this.mutations = result.then(() => {}, () => {})
+    return result
+  }
 
   async start(): Promise<void> {
     await this.loadAll()
-    if (config.sources.hotReload) this.watch()
+    if (this.options.hotReload ?? config.sources.hotReload) this.watch()
   }
 
   async stop(): Promise<void> {
     this.watcher?.close()
-    for (const id of [...this.workers.keys()]) await this.unload(id)
+    this.watcher = null
+    if (this.reloadTimer) clearTimeout(this.reloadTimer)
+    this.reloadTimer = null
+    await this.mutate(async () => {
+      for (const id of [...this.sources.keys()]) await this.unload(id)
+    })
   }
 
   list(): LoadedSource[] {
@@ -89,83 +127,162 @@ export class SourceEngine extends EventEmitter {
     this.emit('source:changed', this.list())
   }
 
-  /** 目标文件名（清洗后，落在 sources 目录），已确保 .js 后缀 */
-  private sourceFilePath(name: string): string {
-    const base = name.replace(/[^\w.-]/g, '_').replace(/\.js$/i, '') || `source-${Date.now()}`
-    return path.join(config.sources.dir, `${base}.js`)
+  private existingScript(dir: string, bytes: Buffer): string | undefined {
+    const entries = fs.readdirSync(dir, { withFileTypes: true })
+      .filter(entry => entry.isFile() && entry.name.endsWith('.js'))
+      .map(entry => entry.name)
+      .sort()
+    return entries.find(name => {
+      try {
+        return fs.readFileSync(path.join(dir, name)).equals(bytes)
+      } catch (err) {
+        if (errorCode(err) === 'ENOENT') return false
+        throw err
+      }
+    })
   }
 
-  /**
-   * 从脚本内容导入音源（本地上传/粘贴）。写入 sources 目录并立即加载。
-   * name 用作文件名（音源 id）。返回加载后的音源记录。
-   */
-  async importFromContent(name: string, content: string): Promise<LoadedSource> {
-    if (!content || content.length < 10) throw new Error('音源脚本内容为空或过短')
-    fs.mkdirSync(config.sources.dir, { recursive: true })
-    const file = this.sourceFilePath(name)
-    // 关掉热重载导致的重复加载：直接写文件后手动 load
-    fs.writeFileSync(file, content, 'utf8')
-    await this.load(file)
-    const rec = this.sources.get(path.basename(file, '.js'))
-    if (!rec) throw new Error('音源加载失败')
-    if (rec.status === 'error') throw new Error(`音源加载失败: ${rec.errorMessage ?? 'unknown'}`)
-    return rec
+  /** Reserve a new file without ever replacing an existing directory entry. */
+  private createScript(dir: string, base: string, bytes: Buffer): string {
+    const alternate = `${base}-${scriptDigest(bytes).slice(0, 12)}`
+    for (let attempt = 0; ; attempt++) {
+      const id = attempt === 0 ? base : attempt === 1 ? alternate : `${alternate}-${attempt}`
+      if (this.sources.has(id)) continue
+      const file = path.join(dir, `${id}.js`)
+      let fd: number
+      try {
+        fd = fs.openSync(file, 'wx')
+      } catch (err) {
+        if (errorCode(err) === 'EEXIST') continue
+        throw err
+      }
+      try {
+        try { fs.writeFileSync(fd, bytes) } finally { fs.closeSync(fd) }
+      } catch (err) {
+        fs.rmSync(file, { force: true })
+        throw err
+      }
+      return file
+    }
+  }
+
+  /** Identical scripts are reused regardless of the import method or supplied name. */
+  async importFromContent(name: string | undefined, content: string): Promise<SourceImportResult> {
+    if (typeof content !== 'string' || content.length < 10) throw new Error('音源脚本内容为空或过短')
+    if (name !== undefined && typeof name !== 'string') throw new Error('无效的音源名称')
+    const hint = name?.trim() || parseScriptMeta(content, 'source').name
+    const sanitized = hint.replace(/[^\w.-]/g, '_').replace(/\.js$/i, '').slice(0, 120)
+    const base = !sanitized || /^\.+$/.test(sanitized) ? 'source' : sanitized
+    const bytes = Buffer.from(content, 'utf8')
+    return this.mutate(async () => {
+      const dir = this.dir
+      fs.mkdirSync(dir, { recursive: true })
+      const existing = this.existingScript(dir, bytes)
+      if (existing) {
+        const file = path.join(dir, existing)
+        const source = this.sources.get(path.basename(existing, '.js')) ?? await this.loadFile(file, bytes)
+        this.assertReady(source)
+        return { source, created: false }
+      }
+
+      const file = this.createScript(dir, base, bytes)
+      try {
+        const source = await this.loadFile(file, bytes)
+        this.assertReady(source)
+        return { source, created: true }
+      } catch (err) {
+        await this.unload(path.basename(file, '.js'))
+        fs.rmSync(file, { force: true })
+        this.emit('source:changed', this.list())
+        throw err
+      }
+    })
+  }
+
+  private assertReady(source: LoadedSource): void {
+    if (source.status !== 'ready') throw new Error(`音源加载失败: ${source.errorMessage ?? '初始化超时'}`)
   }
 
   /**
    * 从在线 URL 导入音源。拉取脚本文本后走 importFromContent。
    * needle 动态引入，避免顶层耦合。
    */
-  async importFromUrl(url: string, name?: string): Promise<LoadedSource> {
-    if (!/^https?:\/\//.test(url)) throw new Error('URL 必须以 http(s):// 开头')
+  async importFromUrl(url: string, name?: string): Promise<SourceImportResult> {
+    if (typeof url !== 'string' || !/^https?:\/\//.test(url)) throw new Error('URL 必须以 http(s):// 开头')
+    const parsed = new URL(url)
+    // 文件名：优先用参数，其次从 URL 路径末段推断，不包含 query/fragment。
+    const inferred = name || decodeURIComponent(parsed.pathname.split('/').pop() || '')
     const needle = (await import('needle')).default
     const resp = await needle('get', url, { follow_max: 5, response_timeout: 20_000, parse_response: false })
     const body = Buffer.isBuffer(resp.body) ? resp.body.toString('utf8') : String(resp.body)
     if (!body || (resp.statusCode ?? 0) >= 400) throw new Error(`拉取音源失败: HTTP ${resp.statusCode}`)
-    // 文件名：优先用参数，其次从 URL 末段推断
-    const inferred = name || decodeURIComponent(url.split('?')[0]!.split('/').pop() || '') || `source-${Date.now()}`
     return this.importFromContent(inferred, body)
   }
 
   /** 删除音源（卸载 worker + 删文件） */
   async remove(id: string): Promise<void> {
-    const rec = this.sources.get(id)
-    const file = rec?.file
-    await this.unload(id)
-    if (file && fs.existsSync(file)) fs.rmSync(file, { force: true })
-    this.emit('source:changed', this.list())
+    return this.mutate(async () => {
+      const file = this.sources.get(id)?.file
+      await this.unload(id)
+      if (file) fs.rmSync(file, { force: true })
+      this.emit('source:changed', this.list())
+    })
   }
 
   async loadAll(): Promise<void> {
-    const dir = config.sources.dir
-    fs.mkdirSync(dir, { recursive: true })
-    const files = fs.readdirSync(dir).filter((f) => f.endsWith('.js'))
-    for (const f of files) await this.load(path.join(dir, f))
-    logger.info({ count: this.sources.size }, 'source engine: all sources loaded')
+    return this.mutate(async () => {
+      const dir = this.dir
+      fs.mkdirSync(dir, { recursive: true })
+      const entries = fs.readdirSync(dir, { withFileTypes: true })
+        .filter(entry => (entry.isFile() || entry.isSymbolicLink()) && entry.name.endsWith('.js'))
+      for (const { name } of entries) {
+        const file = path.join(dir, name)
+        const id = path.basename(name, '.js')
+        let bytes: Buffer
+        try {
+          bytes = fs.readFileSync(file)
+        } catch (err) {
+          if (errorCode(err) === 'ENOENT') continue
+          throw err
+        }
+        const digest = scriptDigest(bytes)
+        // An API import already loaded its new file; don't restart unrelated or unchanged workers.
+        if (this.sources.get(id)?.file === file && this.workers.get(id)?.digest === digest) continue
+        await this.loadFile(file, bytes, digest)
+      }
+      logger.info({ count: this.sources.size }, 'source engine: all sources loaded')
+    })
   }
 
-  async load(file: string): Promise<void> {
-    const id = path.basename(file, '.js')
-    await this.unload(id)
+  async reload(id: string): Promise<LoadedSource | undefined> {
+    return this.mutate(async () => {
+      const rec = this.sources.get(id)
+      return rec ? this.loadFile(rec.file) : undefined
+    })
+  }
 
-    const rawScript = fs.readFileSync(file, 'utf8')
+  private async loadFile(file: string, bytes: Buffer = fs.readFileSync(file), digest = scriptDigest(bytes)): Promise<LoadedSource> {
+    const id = path.basename(file, '.js')
+    await this.stopWorker(id)
+
+    const rawScript = bytes.toString('utf8')
     const meta = parseScriptMeta(rawScript, id)
     const record: LoadedSource = {
       id,
       file,
       info: meta,
       sources: {},
-      enabled: true,
+      enabled: this.sources.get(id)?.enabled ?? true,
       status: 'loading',
     }
     this.sources.set(id, record)
 
     const scriptInfo: ScriptInfo = { ...meta, rawScript }
-    const worker = new Worker(path.join(__dirname, 'sandbox-worker.js'), {
+    const worker = new Worker(workerFile, {
       workerData: { scriptInfo },
       resourceLimits: { maxOldGenerationSizeMb: 128 },
     })
-    const box: WorkerBox = { worker, calls: new Map(), nextId: 1 }
+    const box: WorkerBox = { worker, calls: new Map(), nextId: 1, digest }
     this.workers.set(id, box)
 
     // 等待首次 inited/error，让 load() 直到音源真正 ready 才 resolve
@@ -216,27 +333,31 @@ export class SourceEngine extends EventEmitter {
     })
 
     await readyPromise
+    return record
   }
 
-  async unload(id: string): Promise<void> {
-    const box = this.workers.get(id)
-    if (box) {
-      for (const call of box.calls.values()) {
-        clearTimeout(call.timer)
-        call.reject(new Error('source unloaded'))
-      }
-      await box.worker.terminate()
-      this.workers.delete(id)
-    }
+  private async unload(id: string): Promise<void> {
+    await this.stopWorker(id)
     this.sources.delete(id)
   }
 
+  private async stopWorker(id: string): Promise<void> {
+    const box = this.workers.get(id)
+    if (!box) return
+    this.workers.delete(id)
+    for (const call of box.calls.values()) {
+      clearTimeout(call.timer)
+      call.reject(new Error('source unloaded'))
+    }
+    await box.worker.terminate()
+  }
+
   private watch(): void {
-    this.watcher = fs.watch(config.sources.dir, () => {
+    this.watcher = fs.watch(this.dir, () => {
       if (this.reloadTimer) clearTimeout(this.reloadTimer)
       this.reloadTimer = setTimeout(() => {
-        logger.info('source dir changed, reloading all sources')
-        void this.loadAll()
+        this.reloadTimer = null
+        void this.loadAll().catch(err => logger.warn({ err }, 'source dir reload failed'))
       }, 500)
     })
   }

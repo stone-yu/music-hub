@@ -2,7 +2,7 @@ import path from 'node:path'
 import type { FastifyInstance } from 'fastify'
 import { config, MUSIC_DIR } from '../core/config.js'
 import { requireApiKey } from './auth.js'
-import { enqueueDownload } from './download.js'
+import { enqueueDownload, enqueueDownloadBatch } from './download.js'
 import { listClientSources } from './sources.js'
 
 export async function clientRoutes(app: FastifyInstance): Promise<void> {
@@ -19,10 +19,16 @@ export async function clientRoutes(app: FastifyInstance): Promise<void> {
       ?? (scrape.targetDir ? { id: null, name: '默认目录', path: path.relative(MUSIC_DIR, scrape.targetDir) } : null)
     return {
       download: { configured: !!download.dir, path: download.dir ? path.relative(MUSIC_DIR, download.dir) : null, defaultQuality: download.defaultQuality },
-      scrape: { enabled: scrape.enabled, autoOnDownload: scrape.autoOnDownload, defaultTarget, targets },
+      scrape: {
+        enabled: scrape.enabled, autoOnDownload: scrape.autoOnDownload, defaultTarget, targets,
+        libraryMappings: (scrape.libraryMappings ?? (scrape.libraryRemoteDir && scrape.libraryLocalDir
+          ? [{ remoteDir: scrape.libraryRemoteDir, localDir: scrape.libraryLocalDir }] : []))
+          .map(({ remoteDir, localDir }) => ({ remoteDir, localDir: path.relative(MUSIC_DIR, localDir) })),
+      },
     }
   })
 
   app.get('/api/v1/client/sources', async () => ({ sources: listClientSources() }))
   app.post<{ Body: Parameters<typeof enqueueDownload>[0] }>('/api/v1/client/download', async (req, reply) => enqueueDownload(req.body, reply))
+  app.post<{ Body: Parameters<typeof enqueueDownloadBatch>[0] }>('/api/v1/client/download/batch', async (req, reply) => enqueueDownloadBatch(req.body, reply))
 }

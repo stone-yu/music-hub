@@ -62,6 +62,21 @@ export function objStr2JSON<T = unknown>(str: string): T {
   return JSON.parse(str.replace(/('(?=(,\s*')))|('(?=:))|((?<=([:,]\s*))')|((?<={)')|('(?=}))/g, '"')) as T
 }
 
+/** Accept only provider-supplied ISO dates (or explicitly supplied years). */
+export function releaseDate(value: unknown): string | undefined {
+  if (typeof value !== 'string' || !/^[12]\d{3}(?:-\d{2}-\d{2})?$/u.test(value)) return
+  if (value.length === 4) return value
+  const date = new Date(`${value}T00:00:00.000Z`)
+  if (Number.isFinite(date.valueOf()) && date.toISOString().slice(0, 10) === value) return value
+}
+
+export function releasePosition(value: unknown): string | undefined {
+  if (typeof value !== 'string' && typeof value !== 'number') return
+  if (!/^\d{1,4}$/u.test(String(value))) return
+  const n = Number(value)
+  return n > 0 ? String(n) : undefined
+}
+
 export interface MusicQualityType {
   type: '128k' | '320k' | 'flac' | 'flac24bit'
   size?: string | null
@@ -75,6 +90,9 @@ export interface MusicInfo {
   songmid: string | number
   albumId?: string | number
   albumName?: string
+  date?: string  // provider-supplied release date; never inferred
+  trackNumber?: string
+  discNumber?: string
   interval?: string | 0
   img?: string | null
   lrc?: string | null

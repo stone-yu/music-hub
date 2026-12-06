@@ -64,13 +64,20 @@ Web「系统API」下可查看接口目录和调用记录。`GET /api/v1/api-con
 | GET | `/api/v1/client/connection` | 检查地址与 APPKEY，成功返回 `{ "ok": true, "service": "music-hub", "apiVersion": 1 }`，密钥缺失或错误返回 `401`。这不是 Navidrome 健康检查。 |
 | GET | `/api/v1/client/download-options` | 获取下载目录、默认音质、自动刮削开关、默认整理目录和可选目录。 |
 | GET | `/api/v1/client/sources` | 返回 `{sources:[...]}`，含音源 ID、名称、版本、作者、启用状态、运行状态、平台及可用音质；不下发音源脚本。 |
-| POST | `/api/v1/client/metadata/read` | JSON `{ "path": "歌手/专辑/歌曲.flac" }`。按 Navidrome 的原始路径读取映射文件的元数据。 |
-| PATCH | `/api/v1/client/metadata` | JSON `{ "path": "歌手/专辑/歌曲.flac", "fingerprint": "读取返回的值", "tags": { "title": "新标题" } }`。只修改明确提供的字段。 |
+| GET | `/api/v1/client/metadata/capabilities` | 返回 `{formats:{mp3,flac,other}}`，每种格式列出可读取、可写入的字段和封面限制。 |
+| POST | `/api/v1/client/metadata/read` | JSON `{ "path": "歌手/专辑/歌曲.flac" }`。按 Navidrome 的原始路径读取映射文件的元数据和当前文件的 `capabilities`。 |
+| POST | `/api/v1/client/metadata/cover/read` | 同样传 `{path}`。返回原文件的 JPEG/PNG 封面字节；无可读封面返回 `404`。 |
+| PATCH | `/api/v1/client/metadata` | JSON `{ "path": "歌手/专辑/歌曲.flac", "fingerprint": "读取返回的值", "tags": { "title": "新标题" } }`。也可单独或同时发送 `cover: {mimeType,base64}`；未提交的字段不修改。 |
 | POST | `/api/v1/client/download` | JSON `{platform,musicInfo}`，`musicInfo` 用完整的搜索结果对象。直接入队，返回 `201` 与 `{id,status:"pending"}`。 |
+| POST | `/api/v1/client/download/batch` | JSON `{items:[{platform,musicInfo}],quality?,scrapeTargetId?}`，最多 200 项。`201` 返回 `accepted`（含 `index` 与 `id`）和 `rejected`（含 `index` 与 `error`）；不能把整批视为已成功。 |
 
-**下载选项：** `download` 包含 `configured`、`path`（未配置为 `null`）、`defaultQuality`；`scrape` 包含 `enabled`、`autoOnDownload`、`targets` 与 `defaultTarget`。目录项为 `{id,name,path}`，其中 `path` 相对于服务端音乐根目录，不是客户端可访问的路径。旧版默认目录可能 `id:null`，无需传 ID。若无默认目录，`defaultTarget` 为 `null`。
+**下载选项：** `download` 包含 `configured`、`path`（未配置为 `null`）、`defaultQuality`；`scrape` 包含 `enabled`、`autoOnDownload`、`targets`、`defaultTarget` 和只读 `libraryMappings`。映射项 `{remoteDir,localDir}` 分别是 Navidrome 路径前缀和相对 MusicHub 音乐根目录的目录。目录项为 `{id,name,path}`，其中 `path` 相对于服务端音乐根目录，不是客户端可访问的路径。旧版默认目录可能 `id:null`，无需传 ID。若无默认目录，`defaultTarget` 为 `null`。
 
 **元数据：** 请求传 Navidrome `getSong` 返回的原始 `path`（绝对或相对均可，按原值传），不是客户端路径，也不是服务端本地文件路径。服务端按最具体的已配置映射查找文件；不会遍历曲库或验证 Navidrome 索引成员关系。响应的 `path` 是匹配目录内的相对路径，`localDisplayPath` 相对于音乐根目录，客户端应保留原始路径供保存调用。先读后写；文件或映射变化后需重新读取（`409`）。映射缺失、文件未命中或不安全时不写入。格式支持与 Web 相同：仅通过安全校验的 MP3/FLAC 可修改。写入成功后服务端请求刷新曲库。
+
+- `capabilities.readableFields` 列出可读取的字段；某文件没有的标签会返回 `null`。`capabilities.writableFields` 仅列出该文件可写标签；`fileName`、大小、格式、时长、码率、采样率、声道和位深只读。格式级能力不是对单个文件可写性的保证。
+- 可写标签包括标题、歌手、专辑、专辑歌手、流派、发行日期、曲目／碟片编号与总数、作曲、作词、备注、歌词、语言、ISRC、版权、发行方、BPM、合辑标记。发送稀疏 `tags`；留空或 `null` 可清除该标签。合辑标记用 `0` / `1`，编号、总数和 BPM 用正整数。
+- `hasArtwork` 表示存在内嵌图片。`capabilities.cover` 列出 `read`、`write`、`mimeTypes`、`maxBytes`、`maxDimension`；可写封面为 JPEG/PNG，最大 5 MiB、边长最大 4096 像素。读取返回 `Content-Type` 与图片字节，不是 JSON。
 
 **下载：** 可选 `quality`、`primarySourceId`、`sourceIds`、`scrapeTargetId`。省略 `quality` 用服务端默认值；省略 `scrapeTargetId` 由服务端自动整理设置决定是否刮削。传目录 ID 显式选择，传 `""` 仅下载。客户端不用传本地路径或下载直链。用 `GET /api/v1/tasks/:id` 追踪任务执行，`201` 不代表已经下载完成。
 
@@ -158,6 +165,11 @@ curl -b cookie.txt 'http://127.0.0.1:23330/api/v1/search?keyword=月亮之上&pl
 ```bash
 curl -b cookie.txt 'http://127.0.0.1:23330/api/v1/search/aggregate?keyword=月亮之上&platforms=kw,wy,mg&limit=3'
 ```
+
+### 歌曲刮削候选
+
+- `GET /api/v1/search/candidates?keyword=...` 使用聚合搜索的响应结构，每平台返回最多 4 首。候选包含标题、歌手、专辑、封面，以及平台明确返回时的发行日期 `date`、曲目编号 `trackNumber`、碟片编号 `discNumber`。没有可靠流派时不返回流派。
+- `POST /api/v1/search/candidates/lyrics` 请求体仅包含 `{ "candidateId": "<候选返回的标识>" }`。该标识短时有效，用于按需获取所选歌曲的歌词；有歌词时返回 `{lyrics}`，缺失或无法读取时返回 `{}`。
 
 ### GET /api/v1/search/songlist
 
@@ -256,7 +268,7 @@ curl -b cookie.txt -X POST http://127.0.0.1:23330/api/v1/download \
   "error": null
 }
 ```
-换源成功时 `status` 可能为 `completed_with_warnings`，`actualSource` 保留实际命中音源 ID。列表和详情另提供 `actualSourceName`、`actualQuality`、`imageUrl`、`scrapeTarget`（提交时选定的目录）和 `scrapeDirectory`（实际整理目录或计划目录）。`status` 仍是下载状态；用 `phases.download`、`phases.organize`、`phases.scan` 区分下载、整理和扫描。每阶段包含 `state`、`progress`（未知时为 `null`）和 `reason`（没有说明时为 `null`）。`phases.organize.tagging` 单独记录文件标签写入结果。历史任务缺少扫描确认时显示 `unknown`，不等同于扫描失败。
+换源成功时 `status` 可能为 `completed_with_warnings`，`actualSource` 保留实际命中音源 ID。列表和详情另提供 `actualSourceName`、`actualQuality`、`imageUrl`、`scrapeTarget`（提交时选定的目录）和 `scrapeDirectory`（整理后为歌曲文件所在的完整目录，不含文件名；尚未整理时为计划目录，未选目录则为 `null`）、`scrapeFilePath`（整理生成的完整文件路径，含文件名，未生成时为 `null`）。`status` 仍是下载状态；用 `phases.download`、`phases.organize`、`phases.scan` 区分下载、整理和扫描。每阶段包含 `state`、`progress`（未知时为 `null`）和 `reason`（没有说明时为 `null`）。`phases.organize.tagging` 单独记录文件标签写入结果。历史任务缺少扫描确认时显示 `unknown`，不等同于扫描失败。
 
 **错误 404**：`{ "error": "task not found" }`
 
@@ -292,15 +304,15 @@ curl -b cookie.txt -X POST http://127.0.0.1:23330/api/v1/download \
 
 ### POST /api/v1/sources/import/content
 
-粘贴脚本内容导入。请求体 `{ "name": "可选", "content": "<音源脚本源码>" }`。成功 `201` 返回音源视图；`content` 缺失 `400`。
+粘贴脚本内容导入。请求体 `{ "name": "可选", "content": "<音源脚本源码>" }`；`content` 缺失 `400`。三种导入方式均遵循同一规则：新脚本返回 `201` 和 `reused:false`，相同内容返回已有音源（`200`、`reused:true`），不会重新启用它；同名不同内容会新增独立音源，不覆盖原脚本。
 
 ### POST /api/v1/sources/import/url
 
-在线 URL 导入。请求体 `{ "url": "https://...", "name": "可选" }`。成功 `201`；`url` 缺失 `400`。
+在线 URL 导入。请求体 `{ "url": "https://...", "name": "可选" }`；`url` 缺失 `400`。新建或复用与内容导入相同。
 
 ### POST /api/v1/sources/upload
 
-文件上传（`multipart/form-data`，字段为文件）。成功 `201`。
+文件上传（`multipart/form-data`，字段为文件）。新建或复用与内容导入相同。
 
 ```bash
 curl -b cookie.txt -X POST http://127.0.0.1:23330/api/v1/sources/upload \
@@ -377,7 +389,7 @@ curl -b cookie.txt -X PATCH http://127.0.0.1:23330/api/v1/settings \
 - `GET /api/v1/library/settings` 返回 Navidrome 地址、账号和 `passwordSet`，不回传密码。`POST /api/v1/library/settings/test` 测试候选配置，`PATCH /api/v1/library/settings` 验证成功后保存并切换连接。提交 `{ "url": "...", "user": "...", "password": "..." }`，空值保留原值；启用鉴权时仅网页会话可用。
 - `GET /api/v1/local-tracks/:id/path` 返回 Navidrome 原始曲库路径 `navidromePath`（未提供时为 `null`），不依赖本地映射。
 - `GET /api/v1/local-tracks/:id` 按 Navidrome 歌曲 ID 读取映射文件的标签、媒体属性、相对路径与 `fingerprint`。`localDisplayPath` 相对于音乐根目录（Docker 为 `/app/music`），`path` 相对于匹配的本地映射根目录。
-- `PATCH /api/v1/local-tracks/:id/metadata` 提交 `{ "fingerprint": "<读取返回值>", "tags": { "title": "新标题" } }`。只写提交的标签；文件变化返回 `409`。目前仅支持安全校验通过的 MP3 / FLAC 写回，其他格式可读取（以 FFmpeg 支持为准）。不用传本地绝对路径，也不会移动文件。
+- `PATCH /api/v1/local-tracks/:id/metadata` 提交 `{ "fingerprint": "<读取返回值>", "tags": { "title": "新标题" } }`。可另传 `cover: {mimeType,base64}`（JPEG 或 PNG，解码后最多 5 MiB）替换正面封面；只换封面时可以省略 `tags`。成功替换封面返回 `artworkWritten: true`。只修改提交的内容；文件变化返回 `409`。仅支持安全校验通过的 MP3 / FLAC 写回，不用传本地绝对路径，也不会移动文件。按路径访问的客户端 PATCH 不接受 `cover`。
 
 ---
 

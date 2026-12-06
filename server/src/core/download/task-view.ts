@@ -1,3 +1,4 @@
+import path from 'node:path'
 import type { DownloadTaskDetails, DownloadTaskRow } from '../db/index.js'
 import type { ScrapeTaskRow } from '../db/scrape.js'
 import { readScrapeTargetSnapshot } from '../scrape/targets.js'
@@ -101,7 +102,8 @@ export function toTaskView(row: DownloadTaskRow, scrape?: ScrapeTaskRow) {
     imageUrl: taskImageUrl(details.imageUrl) ?? taskImageUrl(input.musicInfo?.img),
     scrapeTarget: snapshot ?? null,
     scrapeTargetMode,
-    scrapeDirectory: scrape?.target_dir || snapshot?.dir || null,
+    scrapeDirectory: scrape?.target_path ? path.dirname(scrape.target_path) : scrape?.target_dir || snapshot?.dir || null,
+    scrapeFilePath: scrape?.target_path || null,
     status: row.status,
     progress: row.progress,
     filePath: row.file_path,

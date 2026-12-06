@@ -17,6 +17,7 @@ import { navidromeRoutes } from './routes/navidrome.js'
 import { scrapeRoutes } from './routes/scrape.js'
 import { librarySettingsRoutes } from './routes/library-settings.js'
 import { localTrackRoutes } from './routes/local-track.js'
+import { trackArtworkRoutes } from './routes/track-artwork.js'
 import { playlistSquareRoutes } from './routes/playlist-square.js'
 import { previewRoutes } from './routes/preview.js'
 import { rankRoutes } from './routes/ranks.js'
@@ -66,6 +67,7 @@ async function main(): Promise<void> {
   await app.register(navidromeRoutes)
   await app.register(librarySettingsRoutes)
   await app.register(localTrackRoutes)
+  await app.register(trackArtworkRoutes)
   await app.register(scrapeRoutes)
   await app.register(playlistSquareRoutes)
   await app.register(previewRoutes)

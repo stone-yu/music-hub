@@ -5,6 +5,7 @@
  */
 import type { FastifyInstance } from 'fastify'
 import { searchService, isPlatform, ALL_PLATFORMS, type Platform } from '../core/search/index.js'
+import { createTrackCandidateLookup, validCandidateId, type CandidateDependencies } from '../core/search/candidates.js'
 
 interface SearchQuery {
   keyword?: string
@@ -20,7 +21,28 @@ interface SongListDetailQuery {
   page?: string
 }
 
-export async function searchRoutes(app: FastifyInstance): Promise<void> {
+export async function searchRoutes(app: FastifyInstance, options: { candidates?: Partial<CandidateDependencies> } = {}): Promise<void> {
+  const candidateLookup = createTrackCandidateLookup(options.candidates)
+  app.get<{ Querystring: SearchQuery }>('/api/v1/search/candidates', async (req, reply) => {
+    reply.header('Cache-Control', 'no-store')
+    const { keyword, limit } = req.query
+    if (typeof keyword !== 'string' || !keyword.trim() || keyword.length > 150 || /[\u0000-\u001f\u007f]/u.test(keyword)
+      || (limit !== undefined && (typeof limit !== 'string' || !['1', '2', '3', '4'].includes(limit)))) {
+      return reply.code(400).send({ error: 'invalid candidate search' })
+    }
+    return candidateLookup.search(keyword.trim(), limit === undefined ? undefined : Number(limit))
+  })
+
+  app.post<{ Body: unknown }>('/api/v1/search/candidates/lyrics', { bodyLimit: 1024 }, async (req, reply) => {
+    reply.header('Cache-Control', 'no-store')
+    const body = req.body
+    if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length !== 1
+      || !Object.hasOwn(body, 'candidateId') || !validCandidateId((body as { candidateId?: unknown }).candidateId)) {
+      return reply.code(400).send({ error: 'invalid candidate ID' })
+    }
+    return candidateLookup.lyrics((body as { candidateId: string }).candidateId)
+  })
+
   app.get<{ Querystring: SearchQuery }>('/api/v1/search', async (req, reply) => {
     const { keyword, platform = 'kw', page = '1', limit } = req.query
     if (!keyword) return reply.code(400).send({ error: 'keyword is required' })

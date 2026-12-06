@@ -2,7 +2,7 @@
  * QQ音乐搜索适配器 — 移植自上游 src/renderer/utils/musicSdk/tx/musicSearch.js@9c364b4
  */
 import { httpFetch } from '../http.js'
-import { formatPlayTime, sizeFormate, type MusicInfo, type MusicQualityType, type SearchResult } from '../common.js'
+import { formatPlayTime, releaseDate, sizeFormate, type MusicInfo, type MusicQualityType, type SearchResult } from '../common.js'
 import { zzcSign } from './crypto.js'
 
 function formatSingerName(singers: { name?: string }[] | undefined): string {
@@ -29,6 +29,7 @@ interface TxRawItem {
   mid: string
   title: string
   interval: number
+  time_public?: string
   singer?: { name?: string; mid?: string }[]
   album?: { name?: string; mid?: string }
   file?: {
@@ -139,7 +140,10 @@ export default {
         albumName = item.album.name ?? ''
         albumId = item.album.mid ?? ''
       }
+      const date = releaseDate(item.time_public)
+      // The search response's genre is a numeric code, not a verified genre label.
       list.push({
+        ...(date ? { date } : {}),
         singer: formatSingerName(item.singer),
         name: item.title,
         albumName,

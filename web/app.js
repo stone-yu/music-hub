@@ -101,25 +101,6 @@ function coverHtml(img, title = '', imgClass = 'song-card-cover', placeholder = 
   return image + fallbackArt(title, placeholder, playlist, !!img)
 }
 
-// ---------- 左侧菜单 ----------
-function initSidebar() {
-  // 默认根据 localStorage 决定开/关（PC 端默认展开，首次无记录时展开）
-  const pref = localStorage.getItem('sidebar-open')
-  const defaultOpen = pref === null ? true : pref === '1'
-  document.body.classList.toggle('sidebar-open', defaultOpen)
-  $('#sidebar-toggle').addEventListener('click', () => {
-    const open = !document.body.classList.contains('sidebar-open')
-    document.body.classList.toggle('sidebar-open', open)
-    $('#sidebar-backdrop').classList.toggle('show', open && window.innerWidth <= 768)
-    localStorage.setItem('sidebar-open', open ? '1' : '0')
-  })
-  $('#sidebar-backdrop').addEventListener('click', () => {
-    document.body.classList.remove('sidebar-open')
-    $('#sidebar-backdrop').classList.remove('show')
-    localStorage.setItem('sidebar-open', '0')
-  })
-}
-
 // ---------- 菜单分组折叠 ----------
 function initMenuGroups() {
   $$('.menu-group').forEach((g) => {
@@ -154,7 +135,7 @@ function applyTheme(t) {
   btn.innerHTML = t === 'dark' ? sun : moon
 }
 
-// ---------- 顶部条：曲库状态 + 个人中心 ----------
+// ---------- 侧栏：曲库状态 + 个人中心 ----------
 let lastLibraryStatus = null
 function libraryProgressText(progress) {
   if (!progress || progress.phase === 'artists') return '正在获取艺术家列表…'
@@ -165,52 +146,68 @@ function libraryProgressText(progress) {
   if (!total) return '正在整理曲库…'
   return `艺术家 ${done}/${total}（${Math.floor(done / total * 100)}%）· 已读取 ${songs} 首`
 }
-async function checkTopStatus() {
-  const el = $('#status-indicator')
+function renderLibraryStatus(label, state, detail = '') {
+  const indicator = $('#status-indicator'), summary = $('#library-status-state'), extra = $('#library-status-detail')
+  summary.className = state
+  if (summary.textContent !== label) summary.textContent = label
+  if (extra.textContent !== detail) extra.textContent = detail
+  indicator.title = [label, detail].filter(Boolean).join(' · ')
+}
+async function checkLibraryStatus() {
   try {
     const d = await fetchJSON('/api/v1/navidrome/status')
     if (d.connected) {
-      el.innerHTML = '<span class="ok">● 已连接</span>'
-      el.append(document.createTextNode(d.libraryLoading
-        ? ` · 同步中 · ${libraryProgressText(d.libraryProgress)}`
-        : ` · 曲库 ${d.librarySize} 首`))
-    } else {
-      el.innerHTML = `<span class="err">● 连接失败</span>`
-    }
-    el.title = el.textContent
+      renderLibraryStatus(d.libraryLoading ? '● 同步中' : '● 已连接', 'ok', d.libraryLoading
+        ? libraryProgressText(d.libraryProgress) : `${d.librarySize} 首音乐`)
+    } else renderLibraryStatus('● 未连接', 'err')
     const finished = lastLibraryStatus?.libraryLoading && !d.libraryLoading
     lastLibraryStatus = d
     if (currentSection === 'home') renderSectionHeading('home')
     if (finished && $('#view-home')?.classList.contains('active')) loadHome()
     return !!d.libraryLoading
   } catch {
-    el.innerHTML = `<span class="err">● 网络错误</span>`
+    renderLibraryStatus('● 网络错误', 'err')
     return false
   }
 }
-function refreshLibraryTop() {
-  const ico = $('#libraryRefreshIcon')
-  ico.classList.add('spin')
-  fetchJSON('/api/v1/navidrome/library/refresh', { method: 'POST' })
-    .then(() => checkTopStatus())
-    .catch((e) => toast(e.message))
-    .finally(() => setTimeout(() => ico.classList.remove('spin'), 800))
+async function refreshLibrary(scan = false) {
+  const refresh = $('#sidebar-library-refresh'), scanButton = $('#sidebar-library-scan'), icon = $('#libraryRefreshIcon')
+  if (refresh.disabled) return
+  refresh.disabled = scanButton.disabled = true
+  icon.classList.add('spin')
+  try {
+    await fetchJSON('/api/v1/navidrome/library/refresh' + (scan ? '?scan_first=true' : ''), { method: 'POST' })
+    toast(scan ? '已请求扫描并刷新曲库' : '已请求刷新曲库')
+    await checkLibraryStatus()
+  } catch (err) { toast(err.message) }
+  finally {
+    icon.classList.remove('spin')
+    refresh.disabled = scanButton.disabled = false
+  }
 }
 function initProfileMenu() {
   const btn = $('#profile-btn')
   const menu = $('#profile-menu')
-  btn.addEventListener('click', (e) => { e.stopPropagation(); menu.classList.toggle('show') })
-  document.addEventListener('click', (e) => { if (!e.target.closest('.profile-wrap')) menu.classList.remove('show') })
+  const setOpen = (open, focus = false) => {
+    menu.classList.toggle('show', open)
+    btn.setAttribute('aria-expanded', String(open))
+    if (focus) (open ? menu.querySelector('button') : btn).focus()
+  }
+  btn.addEventListener('click', () => setOpen(!menu.classList.contains('show'), true))
+  document.addEventListener('click', e => { if (!btn.parentElement.contains(e.target)) setOpen(false) })
+  btn.parentElement.addEventListener('focusout', e => { if (!btn.parentElement.contains(e.relatedTarget)) setOpen(false) })
+  btn.parentElement.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && menu.classList.contains('show')) { e.preventDefault(); setOpen(false, true) }
+  })
+  $('#sidebar-library-refresh').onclick = () => void refreshLibrary()
+  $('#sidebar-library-scan').onclick = () => { setOpen(false, true); void refreshLibrary(true) }
   menu.querySelectorAll('[data-extra]').forEach(button => button.onclick = () => {
-    menu.classList.remove('show')
+    setOpen(false, true)
     openExtraView(button.dataset.extra)
   })
-  // 设置菜单项：切到设置 view
-  menu.querySelectorAll('.profile-menu-item[data-tab]').forEach((it) => {
-    it.addEventListener('click', () => {
-      menu.classList.remove('show')
-      openSection(it.dataset.tab)
-    })
+  menu.querySelectorAll('[data-tab]').forEach(button => button.onclick = () => {
+    setOpen(false, true)
+    openSection(button.dataset.tab)
   })
 }
 
@@ -302,7 +299,7 @@ $('#library-entry-search').addEventListener('submit', event => {
 $('#top-search-shortcut').textContent = /Mac/.test(navigator.platform) ? '⌘ F' : 'Ctrl F'
 document.addEventListener('keydown', event => {
   if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'f' || $('#top-search').hidden) return
-  if ($('#now-playing').open || $('#track-info').open || !$('#quality-modal').hidden) return
+  if (document.querySelector('dialog[open]') || !$('#quality-modal').hidden) return
   const input = $('#top-search .top-search-pane:not([hidden]) input')
   if (input) { event.preventDefault(); input.focus(); input.select() }
 })
@@ -338,7 +335,6 @@ function openSection(section, index = lastChild[section], record = true) {
   if (view === 'api-key') loadApiKeyPanel()
   if (view === 'api-calls') loadApiCalls()
   if (view === 'settings') switchSettingsSub(sub)
-  if (innerWidth <= 768) { document.body.classList.remove('sidebar-open'); $('#sidebar-backdrop').classList.remove('show') }
 }
 let browseRequest = 0
 let browseGroups = []
@@ -1269,8 +1265,8 @@ function taskCardHtml(task) {
   const qualityLabel = { flac24bit: 'Hi-Res 无损', flac: '无损 FLAC', '320k': '320 kbps', '128k': '128 kbps' }[quality] || quality
   const source = task.actualSourceName || (downloadActive ? '等待确认音源' : '实际音源未记录')
   const detail = [source, qualityLabel ? `${qualityLabel}${task.actualQuality ? '' : '（请求）'}` : '音质未记录'].join(' · ')
-  const dir = task.scrapeDirectory || task.scrapeTarget?.dir
-  const directory = dir ? [task.scrapeTarget?.name, dir].filter(Boolean).join(' · ') : task.scrapeTargetMode === 'none' ? '仅下载，不整理' : '未记录'
+  const plannedDirectory = task.scrapeTarget?.dir || task.scrapeDirectory
+  const scrapedFile = task.scrapeFilePath || (task.scrapeTargetMode === 'none' ? '仅下载，不整理' : plannedDirectory ? `尚未生成 · ${plannedDirectory}` : '未记录')
   const tagging = phases.organize?.tagging
   const tagStatus = tagging ? { pending: '等待', active: '进行中', completed: '已写入', completed_with_warnings: '有警告', failed: '失败', skipped: '已跳过', canceled: '已取消', unknown: '未确认' }[tagging.state] : ''
   const art = typeof task.imageUrl === 'string' && /^https:\/\//i.test(task.imageUrl) ? task.imageUrl : ''
@@ -1280,7 +1276,7 @@ function taskCardHtml(task) {
   const badge = downloadActive ? statusLabel(status) : category === 'failed' && !['failed','canceled'].includes(status) ? '入库未完成' : category === 'active' ? '入库处理中' : statusLabel(status)
   return `<article class="task-card task-item">
     <div class="task-item-head"><span class="task-art" aria-hidden="true">${coverHtml(art, task.name, 'task-cover', 'task-cover-placeholder')}</span><div class="task-copy"><h3>${escapeHtml(task.name)}</h3><p>${escapeHtml(task.singer || '未知歌手')}</p></div><span class="task-state">${escapeHtml(badge)}</span></div>
-    <div class="task-metadata"><p class="task-source">下载音源：${escapeHtml(detail)}</p><p class="task-directory">整理目录：${escapeHtml(directory)}</p></div>
+    <div class="task-metadata"><p class="task-source">下载音源：${escapeHtml(detail)}</p><p class="task-directory">刮削文件：${escapeHtml(scrapedFile)}</p></div>
     ${status === 'active' ? `<div class="task-meter"><progress aria-label="下载进度" max="100"${progress === null ? '' : ` value="${progress}"`}></progress><span>${progress === null ? escapeHtml(phases.download?.reason || '处理中') : `${progress}%`}</span></div>` : ''}
     <div class="task-stages" aria-label="任务阶段">${taskStageHtml('下载', phases.download)}${taskStageHtml('整理 / 标签', phases.organize)}${taskStageHtml('曲库扫描', phases.scan)}</div>
     ${tagStatus ? `<p class="task-tag-status">文件标签：${tagStatus}${tagging.reason ? ` · ${escapeHtml(tagging.reason)}` : ''}</p>` : ''}
@@ -1306,8 +1302,8 @@ function renderTasksInto(listSel, summarySel, tasks) {
   container.querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', () => act(`/api/v1/tasks/${b.dataset.del}`, 'DELETE', '已删除')))
 }
 
-async function act(url, method, okMsg) {
-  try { await fetchJSON(url, { method }); toast(okMsg); globalTasksTick() }
+async function act(url, method, okMsg, refresh = globalTasksTick) {
+  try { await fetchJSON(url, { method }); toast(okMsg); refresh() }
   catch (err) { toast(err.message) }
 }
 
@@ -1395,7 +1391,7 @@ function updateVideoPresentation() {
   const visible = !!media.videoWidth && !!media.getAttribute('src')
   const wasVisible = !media.hidden
   setVideoPresentation(visible)
-  if (visible && !wasVisible) showQueuePanel()
+  if (visible && !wasVisible && !$('#now-playing').open) showQueuePanel()
 }
 // 广播电台直播流：销毁 hls 实例，避免流泄漏
 function destroyHls() {
@@ -1871,7 +1867,7 @@ $('#src-url-btn').addEventListener('click', async () => {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ url, name: name || undefined }),
     })
-    toast(`已导入: ${r.name}`)
+    toast(r.reused ? `相同脚本已存在：${r.name}` : `已添加音源：${r.name}`)
     $('#src-url').value = ''; $('#src-url-name').value = ''
     loadSources()
   } catch (err) { toast(`导入失败: ${err.message}`) }
@@ -1888,7 +1884,7 @@ $('#src-file-btn').addEventListener('click', async () => {
     const resp = await fetch('/api/v1/sources/upload', { method: 'POST', body: fd })
     const data = await resp.json().catch(() => ({}))
     if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`)
-    toast(`已上传: ${data.name}`)
+    toast(data.reused ? `相同脚本已存在：${data.name}` : `已添加音源：${data.name}`)
     $('#src-file').value = ''
     loadSources()
   } catch (err) { toast(`上传失败: ${err.message}`) }
@@ -1913,20 +1909,22 @@ function renderSources(sources) {
     const card = document.createElement('div')
     card.className = 'src-card'
     const platforms = (s.platforms || []).map((p) =>
-      `<span class="badge q">${p.platform}: ${p.qualitys.join('/') || p.actions.join('/')}</span>`).join(' ')
+      `<span class="badge q">${escapeHtml(p.platform)}: ${escapeHtml(p.qualitys.join('/') || p.actions.join('/'))}</span>`).join(' ')
+    const id = escapeHtml(s.id)
     const statusCls = s.status === 'ready' ? 'completed' : s.status === 'error' ? 'failed' : 'pending'
     card.innerHTML = `
       <div class="src-head">
         <div>
           <b>${escapeHtml(s.name)}</b>
           <span class="badge">v${escapeHtml(s.version || '?')}</span>
-          <span class="st ${statusCls}">${s.status}</span>
+          <span class="st ${statusCls}">${escapeHtml(s.status)}</span>
           ${s.enabled ? '' : '<span class="st canceled">已禁用</span>'}
+          <span class="hint" title="音源标识">${id}</span>
         </div>
         <div class="src-act">
-          <label class="switch"><input type="checkbox" data-toggle="${s.id}" ${s.enabled ? 'checked' : ''}/> 启用</label>
-          <button data-reload="${s.id}">重载</button>
-          <button data-del="${s.id}">删除</button>
+          <label class="switch"><input type="checkbox" data-toggle="${id}" ${s.enabled ? 'checked' : ''}/> 启用</label>
+          <button data-reload="${id}">重载</button>
+          <button data-del="${id}">删除</button>
         </div>
       </div>
       ${s.description ? `<div class="src-desc">${escapeHtml(s.description)}${s.author ? ' · ' + escapeHtml(s.author) : ''}</div>` : ''}
@@ -1946,14 +1944,14 @@ function renderSources(sources) {
 async function loadSettingsOriginal() {
   try {
     const s = await fetchJSON('/api/v1/settings?pathFormat=absolute')
-    if (currentSection === 'settings' && !$('#settings-general').hidden) renderSettings(s)
+    if (currentSection === 'settings' && ['download', 'scrape'].includes(currentSub)) renderSettings(s)
   } catch (err) {
-    $('#settings-general').innerHTML = `<div class="empty">加载失败: ${escapeHtml(err.message)}</div>`
+    if (currentSection === 'settings' && ['download', 'scrape'].includes(currentSub)) $('#settings-general').innerHTML = `<div class="empty">加载失败: ${escapeHtml(err.message)}</div>`
   }
 }
 
 function renderSettings(s) {
-  const d = s.download, sm = s.smokeTest, bark = sm.alert.bark, sc = sm.alert.serverChan
+  const d = s.download
   const sc2 = s.scrape || { enabled: false, autoOnDownload: false, targetDir: '' }
   const musicRoot = s.musicRoot || s.dataRoot || '/app/music'
   const separator = musicRoot.includes('\\') ? '\\' : '/'
@@ -1961,10 +1959,9 @@ function renderSettings(s) {
   const safeRoot = escapeHtml(musicRoot)
   const qOpt = (v) => ['flac24bit', 'flac', '320k', '128k'].map((q) => `<option value="${q}" ${q === v ? 'selected' : ''}>${q}</option>`).join('')
   $('#settings-general').innerHTML = `
-    <div id="shelf-preferences" class="set-card" data-settings-for="general"></div>
     <div class="set-card" data-settings-for="download">
       <h3>下载设置</h3>
-      <div class="set-row"><label for="set-download-dir">下载目录</label><input id="set-download-dir" type="text" placeholder="${escapeHtml(directoryExample('downloads'))}" value="${escapeHtml(d.dir || '')}"><span class="hint">填写 ${safeRoot} 下的完整路径；留空将停用下载。</span></div>
+      <div class="set-row set-download-dir-row"><label for="set-download-dir">下载目录</label><div class="set-download-path"><input id="set-download-dir" type="text" placeholder="${escapeHtml(directoryExample('downloads'))}" value="${escapeHtml(d.dir || '')}" aria-describedby="set-download-dir-hint"><span class="hint" id="set-download-dir-hint">音乐目录下的完整路径，留空停用下载。</span></div></div>
       <div class="set-row"><label>并发数 (1-10)</label><input type="number" id="set-conc" min="1" max="10" value="${d.concurrency}" /></div>
       <div class="set-row"><label>默认音质</label><select id="set-quality">${qOpt(d.defaultQuality)}</select></div>
       <div class="set-row"><label>命名模板</label><input type="text" id="set-tpl" value="${escapeHtml(d.nameTemplate)}" /></div>
@@ -1990,38 +1987,13 @@ function renderSettings(s) {
       <p class="hint media-directory-hint">左边填 Navidrome 实际返回的路径前缀（相对路径的根可填 .），右边填 ${safeRoot} 下的完整路径。多条匹配时，以最具体的前缀为准。</p>
     </div>
 
-    <div class="set-card" data-settings-for="general">
-      <h3>冒烟测试</h3>
-      <div class="set-row"><label>启用</label><input type="checkbox" id="set-smoke-en" ${sm.enabled ? 'checked' : ''} /></div>
-      <div class="set-row"><label>Cron 表达式</label><input type="text" id="set-smoke-cron" value="${escapeHtml(sm.cron)}" /></div>
-      <div class="set-row"><label>测试关键词</label><input type="text" id="set-smoke-kw" value="${escapeHtml(sm.keyword)}" /></div>
-      <div class="set-row"><label>连续失败告警阈值</label><input type="number" id="set-smoke-th" min="1" max="10" value="${sm.alertThreshold}" /></div>
-    </div>
-
-    <div class="set-card" data-settings-for="general">
-      <h3>告警渠道 · Bark</h3>
-      <div class="set-row"><label>启用</label><input type="checkbox" id="set-bark-en" ${bark.enabled ? 'checked' : ''} /></div>
-      <div class="set-row"><label>服务器地址</label><input type="text" id="set-bark-url" value="${escapeHtml(bark.serverUrl)}" /></div>
-      <div class="set-row"><label>Device Key ${bark.deviceKeySet ? '<span class="hint">(已设置，留空不改)</span>' : ''}</label><input type="text" id="set-bark-key" placeholder="${bark.deviceKeySet ? '••••••' : '未设置'}" /></div>
-    </div>
-
-    <div class="set-card" data-settings-for="general">
-      <h3>告警渠道 · Server酱</h3>
-      <div class="set-row"><label>启用</label><input type="checkbox" id="set-sc-en" ${sc.enabled ? 'checked' : ''} /></div>
-      <div class="set-row"><label>SendKey ${sc.sendKeySet ? '<span class="hint">(已设置，留空不改)</span>' : ''}</label><input type="text" id="set-sc-key" placeholder="${sc.sendKeySet ? '••••••' : '未设置'}" /></div>
-    </div>
-
     <div class="set-actions">
       <button id="set-save">保存设置</button>
-      <button id="set-test-notify">测试告警推送</button>
     </div>`
 
   initDirectoryEditors(sc2, directoryExample)
-  homeShelves.editor($('#shelf-preferences'))
   $$('#settings-general [data-settings-for]').forEach(card => { card.hidden = card.dataset.settingsFor !== currentSub })
-  $('#set-test-notify').hidden = currentSub !== 'general'
   $('#set-save').addEventListener('click', saveSettings)
-  $('#set-test-notify').addEventListener('click', testNotify)
 }
 
 function initDirectoryEditors(scrape, directoryExample) {
@@ -2117,7 +2089,7 @@ async function submitLibraryConnection(testOnly) {
     const s = await fetchJSON(connectionEndpoint + (testOnly ? '/test' : ''), {
       method: testOnly ? 'POST' : 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
     })
-    if (!testOnly) { libPlCache = null; void checkTopStatus(); if (currentSection === 'settings' && currentSub === 'library') void loadLibrary() }
+    if (!testOnly) { libPlCache = null; void checkLibraryStatus() }
     if (load !== connectionLoad) return
     if (!testOnly) renderLibraryConnection(s)
     status.textContent = testOnly ? '连接成功。尚未保存。' : '连接已保存，曲库将在后台更新。'
@@ -2241,20 +2213,9 @@ async function saveSettings() {
       enabled: $('#set-scrape-en').checked,
       autoOnDownload: $('#set-scrape-auto').checked,
     },
-    smokeTest: {
-      enabled: $('#set-smoke-en').checked,
-      cron: $('#set-smoke-cron').value,
-      keyword: $('#set-smoke-kw').value,
-      alertThreshold: parseInt($('#set-smoke-th').value),
-      alert: {
-        bark: { enabled: $('#set-bark-en').checked, serverUrl: $('#set-bark-url').value, deviceKey: $('#set-bark-key').value },
-        serverChan: { enabled: $('#set-sc-en').checked, sendKey: $('#set-sc-key').value },
-      },
-    },
   }
   try {
     if (currentSub !== 'download') delete patch.download
-    if (currentSub !== 'general') delete patch.smokeTest
     if (currentSub === 'scrape') patch.scrape = { libraryMappings: readLibraryMappings() }
     else if (currentSub === 'download') Object.assign(patch.scrape, readScrapeTargets())
     else delete patch.scrape
@@ -2262,71 +2223,6 @@ async function saveSettings() {
     toast('已保存')
     if (currentSection === 'settings' && !$('#settings-general').hidden) loadSettingsOriginal()
   } catch (err) { toast(`保存失败: ${err.message}`) }
-}
-
-async function testNotify() {
-  $('#set-test-notify').disabled = true
-  try {
-    const r = await fetchJSON('/api/v1/settings/notify/test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) })
-    const active = (r.results || []).filter((x) => !x.skipped)
-    if (!active.length) toast('没有启用任何告警渠道')
-    else toast(active.map((x) => `${x.channel}: ${x.ok ? '成功' : '失败(' + (x.error || '') + ')'}`).join(' · '))
-  } catch (err) { toast(err.message) }
-  finally { $('#set-test-notify').disabled = false }
-}
-
-// ---------- 健康状态页 ----------
-$('#refresh-health').addEventListener('click', loadHealth)
-$('#run-smoke').addEventListener('click', async () => {
-  $('#run-smoke').disabled = true
-  try {
-    const resp = await fetch('/api/v1/health/smoke/run', { method: 'POST' })
-    if (resp.status === 202) { toast('冒烟测试已启动，稍候刷新'); setTimeout(loadHealth, 4000) }
-    else { const d = await resp.json().catch(() => ({})); toast(d.error || `HTTP ${resp.status}`) }
-  } catch (err) { toast(err.message) }
-  finally { setTimeout(() => { $('#run-smoke').disabled = false }, 3000) }
-})
-
-async function loadHealth() {
-  try {
-    const h = await fetchJSON('/api/v1/health/smoke')
-    renderHealth(h)
-  } catch (err) {
-    $('#health-matrix').innerHTML = `<div class="empty">加载失败: ${escapeHtml(err.message)}</div>`
-  }
-}
-
-function renderHealth(h) {
-  const s = h.summary
-  const when = h.lastRunAt ? new Date(h.lastRunAt).toLocaleString('zh-CN') : '从未运行'
-  $('#health-summary').textContent = `最近: ${when} · 🟢${s.green} 🟡${s.yellow} 🔴${s.red}${h.running ? ' · 运行中…' : ''}`
-  const c = $('#health-matrix')
-  if (!h.cells.length) { c.innerHTML = '<div class="empty">暂无冒烟数据，点「立即冒烟测试」</div>'; return }
-
-  // 按音源分组，平台为列
-  const bySource = {}
-  const platforms = new Set()
-  for (const cell of h.cells) {
-    (bySource[cell.sourceId] ??= {})[cell.platform] = cell
-    platforms.add(cell.platform)
-  }
-  const plats = [...platforms]
-  const dot = (state) => ({ green: '🟢', yellow: '🟡', red: '🔴' }[state] || '⚪')
-  let html = '<table><thead><tr><th>音源 \\ 平台</th>' + plats.map((p) => `<th>${PLATFORM_NAME[p] || p}</th>`).join('') + '</tr></thead><tbody>'
-  for (const [sid, row] of Object.entries(bySource)) {
-    html += `<tr><td><b>${escapeHtml(sid)}</b></td>`
-    for (const p of plats) {
-      const cell = row[p]
-      if (!cell) { html += '<td>—</td>'; continue }
-      const steps = cell.steps || {}
-      const stepStr = ['search', 'musicUrl', 'head', 'lyric', 'pic'].filter((k) => steps[k]).map((k) => `${k}:${steps[k].ok ? '✓' : '✗'}`).join(' ')
-      const title = `${stepStr}${cell.error ? ' | ' + cell.error : ''}`
-      html += `<td title="${escapeHtml(title)}">${dot(cell.state)}</td>`
-    }
-    html += '</tr>'
-  }
-  html += '</tbody></table>'
-  c.innerHTML = html
 }
 
 // ---------- 网络电台 (radio5.cn) ----------
@@ -2602,14 +2498,14 @@ async function initAuth() {
     }
     // 启动全局下载任务轮询（悬浮球角标）
     startGlobalTasksPolling()
-    // 顶部条：曲库状态 + 个人中心
+    // 侧栏：曲库状态 + 个人中心
     initProfileMenu()
     // 串行轮询，避免慢连接时请求堆积；同步时 3 秒更新一次。
-    const pollTopStatus = async () => {
-      const loading = await checkTopStatus()
-      setTimeout(pollTopStatus, loading ? 3000 : 15000)
+    const pollLibraryStatus = async () => {
+      const loading = await checkLibraryStatus()
+      setTimeout(pollLibraryStatus, loading ? 3000 : 15000)
     }
-    pollTopStatus()
+    pollLibraryStatus()
   } catch { /* ignore */ }
 }
 initAuth()
@@ -2619,7 +2515,7 @@ async function fetchJSON(url, opts) {
   const resp = await fetch(url, opts)
   if (resp.status === 401) { location.href = '/login.html' + location.hash; throw new Error('未授权') }
   const data = await resp.json().catch(() => ({}))
-  if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`)
+  if (!resp.ok) throw new Error(data?.error || `HTTP ${resp.status}`, { cause: data })
   return data
 }
 
@@ -2628,7 +2524,6 @@ function escapeHtml(str) {
 }
 
 // ---------- 曲库 ----------
-let libTimer = null
 // ---------- 曲库统计（独立曲库菜单）----------
 let libStatsCache = null
 async function loadLibraryStats(force = false) {
@@ -2777,15 +2672,20 @@ function libSongRowHtml(s, opts = {}) {
       <div class="lib-song-meta">${plays}${dur ? `<span class="lib-song-dur">${dur}</span>` : ''}</div>
     </div>
     <div class="lib-song-act">
-      <button class="lib-song-play preview-btn" data-id="${escapeHtml(s.id)}">▶播放</button>
-      <button class="lib-song-queue" data-id="${escapeHtml(s.id)}" title="加入播放队列"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M12 8v8M8 12h8"/></svg></button>
-      <button class="lib-song-star ${starred ? 'starred' : ''}" data-id="${escapeHtml(s.id)}" title="${starred ? '取消收藏' : '收藏'}">${starIcon}</button>
-      <button type="button" class="lib-song-info-btn" data-id="${escapeHtml(s.id)}" title="歌曲信息" aria-label="歌曲信息">ⓘ</button>
+      <button type="button" class="lib-song-play" data-id="${escapeHtml(s.id)}" title="播放" aria-label="播放"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg></button>
+      <button type="button" class="lib-song-queue" data-id="${escapeHtml(s.id)}" title="加入播放队列" aria-label="加入播放队列"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M12 8v8M8 12h8"/></svg></button>
+      <button type="button" class="lib-song-star ${starred ? 'starred' : ''}" data-id="${escapeHtml(s.id)}" title="${starred ? '取消收藏' : '收藏'}" aria-label="${starred ? '取消收藏' : '收藏'}">${starIcon}</button>
+      <button type="button" class="lib-song-info-btn" data-id="${escapeHtml(s.id)}" title="歌曲信息" aria-label="歌曲信息"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10v1"/></svg></button>
+      <button type="button" class="lib-song-scrape-btn" data-id="${escapeHtml(s.id)}" title="歌曲刮削" aria-label="歌曲刮削"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="m4 20 4.5-1 11-11a2.5 2.5 0 0 0-3.5-3.5l-11 11L4 20Zm9.5-13 3.5 3.5"/></svg></button>
       ${removeBtn}
     </div>
   </div>`
 }
 function bindLibSongPlay(container, songs) {
+  container.querySelectorAll('.lib-song-scrape-btn').forEach(b => b.onclick = () => {
+    const song = songs.find(s => s.id === b.dataset.id)
+    if (song) window.openLibraryTrackScraper(song)
+  })
   container.querySelectorAll('.lib-song-info-btn').forEach(b => b.onclick = () => {
     const song = songs.find(s => s.id === b.dataset.id)
     if (song) window.openLibraryTrackInfo(song)
@@ -2817,6 +2717,7 @@ function bindLibSongPlay(container, songs) {
       await fetchJSON(`/api/v1/navidrome/${wasStarred ? 'unstar' : 'star'}/${encodeURIComponent(id)}`, { method: 'POST' })
       if (wasStarred) { libStarredIds.delete(id); b.classList.remove('starred'); b.innerHTML = STAR_LINE; b.title = '收藏'; toast('已取消收藏') }
       else { libStarredIds.add(id); b.classList.add('starred'); b.innerHTML = STAR_FILL; b.title = '取消收藏'; toast('已收藏') }
+      b.setAttribute('aria-label', b.title)
     } catch (err) { toast(`操作失败：${err.message}`) }
   }))
 }
@@ -2953,84 +2854,21 @@ function renderLibPlaylistSongs(songs) {
   }))
 }
 
-async function loadLibrary() {
-  await updateLibraryStatus()
-  if (libTimer) clearInterval(libTimer)
-  libTimer = setInterval(updateLibraryStatus, 3000)
-}
-async function updateLibraryStatus() {
-  const el = $('#library-status')
-  const sum = $('#lib-summary')
-  try {
-    const d = await fetchJSON('/api/v1/navidrome/status')
-    const conn = d.connected ? '<span class="ok">● 已连接</span>' : '<span class="err">● 连接失败</span>'
-    const loading = d.libraryLoading ? ' · 加载中…' : ''
-    el.innerHTML = `<div class="status">曲库状态：${conn} · 共 <b>${d.librarySize}</b> 首${loading}</div>`
-    sum.textContent = d.librarySize ? `${d.librarySize} 首` : ''
-    if (!d.libraryLoading && libTimer && !d.connected) { clearInterval(libTimer); libTimer = null }
-  } catch (err) {
-    el.innerHTML = `<div class="status err">查询失败：${escapeHtml(err.message)}</div>`
-  }
-}
-$('#lib-refresh').addEventListener('click', async () => {
-  toast('已触发刷新')
-  try { await fetchJSON('/api/v1/navidrome/library/refresh', { method: 'POST' }) } catch (e) { toast(e.message) }
-  updateLibraryStatus()
-})
-$('#lib-scan').addEventListener('click', async () => {
-  toast('已触发扫描并刷新（大库可能需 1-3 分钟）')
-  try { await fetchJSON('/api/v1/navidrome/library/refresh?scan_first=true', { method: 'POST' }) } catch (e) { toast(e.message) }
-  updateLibraryStatus()
-})
-
-// ---------- 刮削 ----------
-let scrapeTimer = null
-async function loadScrape() {
-  await updateScrape()
-  if (scrapeTimer) clearInterval(scrapeTimer)
-  scrapeTimer = setInterval(updateScrape, 3000)
-}
-async function updateScrape() {
-  const el = $('#scrape-tasks')
-  const sum = $('#scrape-summary')
-  try {
-    const d = await fetchJSON('/api/v1/scrape/tasks')
-    const tasks = d.tasks || []
-    sum.textContent = tasks.length ? `${tasks.length} 条` : ''
-    if (!tasks.length) { el.innerHTML = '<div class="empty">暂无刮削任务</div>'; return }
-    el.innerHTML = '<table class="card"><thead><tr><th>歌曲</th><th>歌手</th><th>状态</th><th>目标路径</th><th>时间</th></tr></thead><tbody>' +
-      tasks.map((t) => {
-        const cls = t.status === 'done' ? 'ok' : t.status === 'failed' ? 'err' : ''
-        return `<tr><td>${escapeHtml(t.name)}</td><td>${escapeHtml(t.singer)}</td><td class="${cls}">${escapeHtml(t.status)}</td><td class="path">${escapeHtml(t.target_path || t.file_path || '')}</td><td>${new Date(t.updated_at).toLocaleString()}</td></tr>`
-      }).join('') + '</tbody></table>'
-  } catch (err) {
-    el.innerHTML = `<div class="status err">${escapeHtml(err.message)}</div>`
-  }
-}
-$('#scrape-refresh').addEventListener('click', updateScrape)
-$('#scrape-scan').addEventListener('click', async () => {
-  toast('已触发 Navidrome 扫描')
-  try { await fetchJSON('/api/v1/scrape/scan', { method: 'POST' }) } catch (e) { toast(e.message) }
-})
-
-// ---------- 设置子页切换（步骤8完整实现，先加桩）----------
+// ---------- 设置子页 ----------
 function switchSettingsSub(sub) {
-  const panels = {
-    library: ['library'],
-    download: ['general', 'scrape'],
-    scrape: ['general'],
-    general: ['general', 'health'],
-  }[sub] || []
-  $$('.settings-sub').forEach(panel => { panel.hidden = !panels.includes(panel.id.replace('settings-', '')) })
-  if (panels.includes('general')) {
-    $('#settings-general').innerHTML = '<div class="empty">加载中…</div>'
+  const settings = $('#settings-general')
+  settings.hidden = sub === 'library'
+  $('#settings-library').hidden = sub !== 'library'
+  if (sub === 'library') loadLibraryConnection()
+  if (sub === 'download' || sub === 'scrape') {
+    settings.innerHTML = '<div class="empty">加载中…</div>'
     loadSettingsOriginal()
   }
-  if (panels.includes('library')) { loadLibrary(); loadLibraryConnection() }
-  if (panels.includes('scrape')) loadScrape()
-  if (panels.includes('health')) loadHealth()
+  if (sub === 'general') {
+    settings.innerHTML = '<div id="shelf-preferences" class="set-card"></div>'
+    homeShelves.editor($('#shelf-preferences'))
+  }
 }
-initSidebar()
 initMenuGroups()
 initTheme()
 resetPlayerCover()

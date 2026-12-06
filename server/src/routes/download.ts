@@ -75,31 +75,38 @@ export async function enqueueDownload(body: DownloadBody | undefined, reply: Fas
   return reply.code(201).send({ id, status: 'pending' })
 }
 
+export async function enqueueDownloadBatch(body: BatchDownloadBody | undefined, reply: FastifyReply, fallbackQuality = config.download.defaultQuality) {
+  const { items, quality: defaultQuality = fallbackQuality, primarySourceId, sourceIds, scrapeTargetId } = body ?? {}
+  if ((primarySourceId !== undefined && typeof primarySourceId !== 'string')
+    || (sourceIds !== undefined && (!Array.isArray(sourceIds) || sourceIds.some(id => typeof id !== 'string')))) {
+    return reply.code(400).send({ error: 'invalid source IDs' })
+  }
+  if (!Array.isArray(items) || items.length === 0) return reply.code(400).send({ error: 'items (non-empty array) is required' })
+  if (items.length > 200) return reply.code(400).send({ error: 'too many items (max 200)' })
+  const scrapeTargetSnapshot = await resolveDownloadTarget(reply, scrapeTargetId)
+  if (scrapeTargetSnapshot === undefined || !await allowDownload(reply)) return reply
+
+  const accepted: { index: number; id: string; name?: string }[] = []
+  const rejected: { index: number; error: string }[] = []
+  items.forEach((item, index) => {
+    const platform = item?.platform
+    const musicInfo = item?.musicInfo
+    const quality = item?.quality ?? defaultQuality
+    if (!platform || !isPlatform(platform)) return void rejected.push({ index, error: 'invalid platform' })
+    if (!musicInfo || !['string', 'number'].includes(typeof musicInfo.songmid) || !String(musicInfo.songmid).trim()
+      || typeof musicInfo.name !== 'string' || !musicInfo.name.trim() || typeof musicInfo.singer !== 'string') {
+      return void rejected.push({ index, error: 'musicInfo (with songmid, name & singer) is required' })
+    }
+    if (!VALID_QUALITIES.includes(quality)) return void rejected.push({ index, error: 'invalid quality' })
+    const id = downloadQueue.enqueue({ platform, musicInfo, quality, primarySourceId, sourceIds, scrapeTargetSnapshot })
+    accepted.push({ index, id, name: musicInfo.name })
+  })
+  return reply.code(201).send({ acceptedCount: accepted.length, rejectedCount: rejected.length, accepted, rejected })
+}
+
 export async function downloadRoutes(app: FastifyInstance): Promise<void> {
   app.post<{ Body: DownloadBody }>('/api/v1/download', async (req, reply) => enqueueDownload(req.body, reply))
-
-  // 批量下载：一次提交多首（前端复选框勾选后调用）
-  app.post<{ Body: BatchDownloadBody }>('/api/v1/download/batch', async (req, reply) => {
-    const { items, quality: defaultQuality = 'flac', primarySourceId, sourceIds, scrapeTargetId } = req.body ?? {}
-    if (!Array.isArray(items) || items.length === 0) return reply.code(400).send({ error: 'items (non-empty array) is required' })
-    if (items.length > 200) return reply.code(400).send({ error: 'too many items (max 200)' })
-    const scrapeTargetSnapshot = await resolveDownloadTarget(reply, scrapeTargetId)
-    if (scrapeTargetSnapshot === undefined || !await allowDownload(reply)) return reply
-
-    const accepted: { index: number; id: string; name?: string }[] = []
-    const rejected: { index: number; error: string }[] = []
-    items.forEach((item, index) => {
-      const platform = item?.platform
-      const musicInfo = item?.musicInfo
-      const quality = item?.quality ?? defaultQuality
-      if (!platform || !isPlatform(platform)) return void rejected.push({ index, error: 'invalid platform' })
-      if (!musicInfo || !musicInfo.songmid || !musicInfo.name) return void rejected.push({ index, error: 'musicInfo (with songmid & name) is required' })
-      if (!VALID_QUALITIES.includes(quality)) return void rejected.push({ index, error: 'invalid quality' })
-      const id = downloadQueue.enqueue({ platform, musicInfo, quality, primarySourceId, sourceIds, scrapeTargetSnapshot })
-      accepted.push({ index, id, name: musicInfo.name })
-    })
-    return reply.code(201).send({ acceptedCount: accepted.length, rejectedCount: rejected.length, accepted, rejected })
-  })
+  app.post<{ Body: BatchDownloadBody }>('/api/v1/download/batch', async (req, reply) => enqueueDownloadBatch(req.body, reply, 'flac'))
 
   app.get<{ Querystring: { status?: string } }>('/api/v1/tasks', async (req) => {
     const status = req.query.status as TaskStatus | undefined

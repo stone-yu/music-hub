@@ -8,8 +8,8 @@
  *   POST   /api/v1/sources/:id/reload      热重载单个音源
  *   DELETE /api/v1/sources/:id             删除
  */
-import type { FastifyInstance } from 'fastify'
-import { sourceEngine, type LoadedSource } from '../core/source-engine/index.js'
+import type { FastifyInstance, FastifyReply } from 'fastify'
+import { sourceEngine, type LoadedSource, type SourceEngine, type SourceImportResult } from '../core/source-engine/index.js'
 
 function view(s: LoadedSource) {
   return {
@@ -46,17 +46,20 @@ interface ImportUrlBody {
   name?: string
 }
 
-export async function sourceRoutes(app: FastifyInstance): Promise<void> {
+function sendImport(reply: FastifyReply, { source, created }: SourceImportResult) {
+  return reply.code(created ? 201 : 200).send({ ...view(source), reused: !created })
+}
+
+export async function sourceRoutes(app: FastifyInstance, { engine = sourceEngine }: { engine?: SourceEngine } = {}): Promise<void> {
   app.get('/api/v1/sources', async () => {
-    return { sources: sourceEngine.list().map(view) }
+    return { sources: engine.list().map(view) }
   })
 
   app.post<{ Body: ImportContentBody }>('/api/v1/sources/import/content', async (req, reply) => {
     const { name, content } = req.body ?? {}
     if (!content) return reply.code(400).send({ error: 'content is required' })
     try {
-      const rec = await sourceEngine.importFromContent(name || `source-${Date.now()}`, content)
-      return reply.code(201).send(view(rec))
+      return sendImport(reply, await engine.importFromContent(name, content))
     } catch (err) {
       return reply.code(400).send({ error: (err as Error).message })
     }
@@ -66,8 +69,7 @@ export async function sourceRoutes(app: FastifyInstance): Promise<void> {
     const { url, name } = req.body ?? {}
     if (!url) return reply.code(400).send({ error: 'url is required' })
     try {
-      const rec = await sourceEngine.importFromUrl(url, name)
-      return reply.code(201).send(view(rec))
+      return sendImport(reply, await engine.importFromUrl(url, name))
     } catch (err) {
       return reply.code(400).send({ error: (err as Error).message })
     }
@@ -80,8 +82,7 @@ export async function sourceRoutes(app: FastifyInstance): Promise<void> {
     const buf = await mp.toBuffer()
     const content = buf.toString('utf8')
     try {
-      const rec = await sourceEngine.importFromContent(mp.filename || `source-${Date.now()}`, content)
-      return reply.code(201).send(view(rec))
+      return sendImport(reply, await engine.importFromContent(mp.filename, content))
     } catch (err) {
       return reply.code(400).send({ error: (err as Error).message })
     }
@@ -91,7 +92,7 @@ export async function sourceRoutes(app: FastifyInstance): Promise<void> {
     const { enabled } = req.body ?? {}
     if (typeof enabled !== 'boolean') return reply.code(400).send({ error: 'enabled (boolean) is required' })
     try {
-      sourceEngine.setEnabled(req.params.id, enabled)
+      engine.setEnabled(req.params.id, enabled)
       return { id: req.params.id, enabled }
     } catch (err) {
       return reply.code(404).send({ error: (err as Error).message })
@@ -99,20 +100,17 @@ export async function sourceRoutes(app: FastifyInstance): Promise<void> {
   })
 
   app.post<{ Params: { id: string } }>('/api/v1/sources/:id/reload', async (req, reply) => {
-    const rec = sourceEngine.get(req.params.id)
-    if (!rec) return reply.code(404).send({ error: 'source not found' })
     try {
-      await sourceEngine.load(rec.file)
-      const updated = sourceEngine.get(req.params.id)
-      return updated ? view(updated) : reply.code(500).send({ error: 'reload failed' })
+      const updated = await engine.reload(req.params.id)
+      return updated ? view(updated) : reply.code(404).send({ error: 'source not found' })
     } catch (err) {
       return reply.code(400).send({ error: (err as Error).message })
     }
   })
 
   app.delete<{ Params: { id: string } }>('/api/v1/sources/:id', async (req, reply) => {
-    if (!sourceEngine.get(req.params.id)) return reply.code(404).send({ error: 'source not found' })
-    await sourceEngine.remove(req.params.id)
+    if (!engine.get(req.params.id)) return reply.code(404).send({ error: 'source not found' })
+    await engine.remove(req.params.id)
     return { id: req.params.id, deleted: true }
   })
 }

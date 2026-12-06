@@ -52,6 +52,7 @@ test('Docker keeps application state separate from download, organize and librar
   const options = (await app.inject({ url: '/api/v1/client/download-options', headers: { 'x-api-key': 'layout-fixture-key' } })).json()
   assert.equal(options.download.path, 'downloads')
   assert.equal(options.scrape.defaultTarget.path, 'sorted')
+  assert.deepEqual(options.scrape.libraryMappings, [{ remoteDir: '/remote', localDir: 'library' }])
 
   await fs.symlink(data, path.join(await resolveMusicSubdirectory('downloads', { create: true }), 'state-link'))
   await assert.rejects(resolveMusicSubdirectory('downloads/state-link/db', { create: true }))

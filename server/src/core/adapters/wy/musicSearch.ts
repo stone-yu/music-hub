@@ -2,7 +2,7 @@
  * 网易云搜索适配器 — 移植自上游 src/renderer/utils/musicSdk/wy/musicSearch.js@9c364b4
  */
 import { httpFetch } from '../http.js'
-import { formatPlayTime, sizeFormate, type MusicInfo, type MusicQualityType, type SearchResult } from '../common.js'
+import { formatPlayTime, releaseDate, releasePosition, sizeFormate, type MusicInfo, type MusicQualityType, type SearchResult } from '../common.js'
 import { eapi } from './crypto.js'
 
 function eapiRequest<T = any>(url: string, data: unknown) {
@@ -21,6 +21,9 @@ interface WySimpleSong {
   id: number
   name: string
   dt: number
+  publishTime?: number // epoch milliseconds; 0 means unavailable
+  no?: number
+  cd?: string | number
   ar: { name: string }[]
   al: { name: string; id: number; picUrl: string }
   privilege: { maxBrLevel: string; maxbr: number }
@@ -87,7 +90,14 @@ export default {
 
       types.reverse()
 
+      // Use UTC rather than a server-local date, and ignore the provider's zero sentinel.
+      const timestamp = item.publishTime
+      const published = typeof timestamp === 'number' && Number.isSafeInteger(timestamp) && timestamp !== 0 ? new Date(timestamp) : null
+      const date = published && Number.isFinite(published.valueOf()) ? releaseDate(published.toISOString().split('T')[0]) : undefined
       return {
+        ...(date ? { date } : {}),
+        trackNumber: releasePosition(item.no),
+        discNumber: releasePosition(item.cd),
         singer: this.getSinger(item.ar),
         name: item.name,
         albumName: item.al.name,

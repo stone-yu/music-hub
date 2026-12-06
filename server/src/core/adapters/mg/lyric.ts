@@ -68,7 +68,56 @@ function getText(url: string): Promise<string> {
   })
 }
 
-export async function getMgLyric(songInfo: MusicInfo): Promise<MgLyricResult> {
+/** The Web candidate flow only fetches URLs on Migu's observed lyric CDN. */
+export function candidateMgLyricUrl(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length > 2048 || /[\s\\]/u.test(value)) return
+  try {
+    const url = new URL(value)
+    if (url.origin !== 'https://d.musicapp.migu.cn' || url.username || url.password || url.hash
+      || !url.pathname.startsWith('/data/oss/')) return
+    return url.href
+  } catch { return }
+}
+
+async function getCandidateText(url: string): Promise<string> {
+  const response = await fetch(url, { headers: MG_HEADERS, signal: AbortSignal.timeout(6_000), redirect: 'error' })
+  if (!response.ok || !response.body || /text\/html/i.test(response.headers.get('content-type') ?? '')) {
+    await response.body?.cancel()
+    throw new Error('Migu candidate lyric unavailable')
+  }
+  const reader = response.body.getReader()
+  const chunks: Buffer[] = []
+  let length = 0
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      length += value.byteLength
+      if (length > 128 * 1024) throw new Error('Migu candidate lyric too large')
+      chunks.push(Buffer.from(value))
+    }
+    return Buffer.concat(chunks, length).toString()
+  } finally {
+    await reader.cancel().catch(() => {})
+    reader.releaseLock()
+  }
+}
+
+async function getCandidateMgLyric(songInfo: MusicInfo): Promise<MgLyricResult> {
+  const mrcUrl = candidateMgLyricUrl(songInfo.mrcUrl)
+  const lrcUrl = candidateMgLyricUrl(songInfo.lrcUrl)
+  if (mrcUrl) {
+    try {
+      const result = parseLyric(decrypt(await getCandidateText(mrcUrl)))
+      if (result.lyric.trim()) return { ...result, tlyric: '' }
+    } catch { /* fall back to plain lyrics when available */ }
+  }
+  if (!lrcUrl) throw new Error('Migu candidate lyric unavailable')
+  return { lyric: await getCandidateText(lrcUrl), lxlyric: '', tlyric: '' }
+}
+
+export async function getMgLyric(songInfo: MusicInfo, { candidateOnly = false } = {}): Promise<MgLyricResult> {
+  if (candidateOnly) return getCandidateMgLyric(songInfo)
   let lrcInfo: { lyric: string; lxlyric: string }
   if (songInfo.mrcUrl) {
     lrcInfo = parseLyric(decrypt(await getText(songInfo.mrcUrl)))

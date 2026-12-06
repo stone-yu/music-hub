@@ -22,14 +22,15 @@ test('task card reports real download progress and source without guessing eithe
 })
 
 test('task card distinguishes organization, tag writing and scan states', () => {
-  const task = { ...track, status: 'completed', scrapeDirectory: '/app/data/scraped', phases: {
+  const task = { ...track, status: 'completed', scrapeTarget: { dir: '/app/music/音乐' }, scrapeDirectory: '/app/music/音乐/加木/专辑', scrapeFilePath: '/app/music/音乐/加木/专辑/两 难 - 加木.flac', phases: {
     download: { state: 'completed' },
     organize: { state: 'completed', tagging: { state: 'completed' } },
     scan: { state: 'active' },
   } }
   assert.equal(category(task), 'active')
   const html = render(task)
-  assert.match(html, /整理目录：\/app\/data\/scraped/)
+  assert.match(html, /刮削文件：\/app\/music\/音乐\/加木\/专辑\/两 难 - 加木\.flac<\/p>/)
+  assert.match(render({ ...track, status: 'pending', scrapeTarget: { dir: '/app/music/音乐' } }), /刮削文件：尚未生成 · \/app\/music\/音乐<\/p>/)
   assert.match(html, /is-completed[^>]*>.*整理 \/ 标签<small>已完成/)
   assert.match(html, /is-active[^>]*>.*曲库扫描<small>进行中/)
   assert.match(html, /文件标签：已写入/)

@@ -5,8 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>音乐岛</title>
   <link rel="icon" type="image/png" href="/island-icon.png?v=1" />
-  <link rel="stylesheet" href="/style.css?v=studio-3" />
-  <link rel="stylesheet" href="/studio.css?v=13" />
+  <link rel="stylesheet" href="/style.css?v=studio-5" />
+  <link rel="stylesheet" href="/studio.css?v=17" />
+  <link rel="stylesheet" href="/track-workspace.css?v=1" />
+  <link rel="stylesheet" href="/now-playing.css?v=1" />
 </head>
 <body>
   <aside class="sidebar" id="sidebar"><div class="sidebar-branding"><div class="island-mark" aria-hidden="true"><svg viewBox="0 0 28 20" fill="currentColor"><path d="M2 15c1-5 7-11 10-11 4 0 5 4 8 4 3 0 6 4 6 7 0 1-1 1-2 1H4c-1 0-2 0-2-1z"/><path d="M7 14q3-3 7-1t7 0" fill="none" stroke="var(--ink)" stroke-width="1.2" stroke-linecap="round"/></svg></div><strong>MusicHub</strong></div><nav class="section-switcher" aria-label="主分类">
@@ -16,72 +18,62 @@
     <button type="button" data-section="api"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8 6-6 6 6 6m8-12 6 6-6 6m-2-14-4 16"/></svg><span>系统API</span></button>
     <button type="button" data-section="sources"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 13h3l3-8 5 14 3-8h4"/></svg><span>三方音源</span></button>
     <button type="button" data-section="settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z M4 21v-2a8 6 0 0 1 16 0v2z"/></svg><span>系统设置</span></button>
-  </nav></aside>
-
-  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
-
-  <!-- 顶部固定条：汉堡菜单 + 曲库状态 + 刷新 + 个人中心 -->
-  <header class="topbar">
-    <div class="topbar-left">
-      <button id="sidebar-toggle" class="topbar-btn hamburger" title="展开/隐藏菜单">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
-      </button>
-      <div class="topbar-brand"><span class="brand-text">MusicHub</span></div>
-      <span id="status-indicator" class="status-indicator">● 检查中…</span>
-      <button onclick="refreshLibraryTop()" id="topbar-refresh" class="topbar-btn" title="刷新曲库">
-        <svg id="libraryRefreshIcon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
-      </button>
-    </div>
-    <div class="topbar-right">
-      <button id="theme-toggle" class="topbar-btn" title="切换主题"></button>
-      <div class="profile-wrap">
-        <button id="profile-btn" class="topbar-btn profile-btn" title="个人中心">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
-        </button>
-        <div class="profile-menu" id="profile-menu">
-          <div class="profile-menu-item" data-tab="settings"><span>⚙️</span> 系统设置</div>
-          <button class="profile-menu-item" data-extra="library">曲库概览</button>
-          <button class="profile-menu-item" data-extra="local-radio">本地电台</button>
-          <button class="profile-menu-item" data-extra="net-radio">网络电台</button>
-          <div class="profile-menu-divider"></div>
-          <div class="profile-menu-item profile-menu-danger" id="logout-btn" hidden><span>🚪</span> 退出</div>
+    </nav>
+    <footer class="sidebar-footer">
+      <div class="sidebar-connection"><span class="sidebar-connection-label">曲库连接</span><span id="status-indicator" class="status-indicator" role="status"><span id="library-status-state">● 检查中…</span><span id="library-status-detail" class="status-detail"></span></span></div>
+      <div class="sidebar-actions">
+        <button type="button" id="sidebar-library-refresh" class="sidebar-tool" title="刷新曲库" aria-label="刷新曲库"><svg id="libraryRefreshIcon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg></button>
+        <button type="button" id="theme-toggle" class="sidebar-tool" title="切换主题" aria-label="切换主题"></button>
+        <div class="profile-wrap">
+          <button type="button" id="profile-btn" class="sidebar-tool" title="个人中心" aria-label="个人中心" aria-expanded="false" aria-controls="profile-menu"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg></button>
+          <div class="profile-menu" id="profile-menu">
+            <button type="button" class="profile-menu-item" data-tab="settings">系统设置</button>
+            <button type="button" class="profile-menu-item" data-extra="library">曲库概览</button>
+            <button type="button" class="profile-menu-item" id="sidebar-library-scan">扫描并刷新曲库</button>
+            <button type="button" class="profile-menu-item" data-extra="local-radio">本地电台</button>
+            <button type="button" class="profile-menu-item" data-extra="net-radio">网络电台</button>
+            <div class="profile-menu-divider"></div>
+            <button type="button" class="profile-menu-item profile-menu-danger" id="logout-btn" hidden>退出登录</button>
+          </div>
         </div>
       </div>
-    </div>
-    <div id="top-search" class="top-search" role="search">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/></svg>
-      <form id="library-entry-search" class="top-search-pane"><input type="search" id="library-entry-keyword" placeholder="搜索个人曲库" aria-label="搜索个人曲库" required></form>
-      <div class="top-search-pane" id="top-search-songs" hidden><input type="search" id="lib-songs-keyword" placeholder="搜索歌曲、歌手或专辑" aria-label="搜索曲库歌曲"></div>
-      <div class="top-search-pane" id="top-search-playlists" hidden><input type="search" id="lib-pl-keyword" placeholder="搜索曲库歌单" aria-label="搜索曲库歌单"></div>
-      <div class="top-search-pane" id="top-search-groups" hidden><input type="search" id="group-keyword" aria-label="搜索专辑或歌手"></div>
-      <form id="search-form" class="top-search-pane" hidden>
-            <input type="text" id="keyword" placeholder="搜索网络歌曲或歌手" aria-label="搜索网络歌曲或歌手" autocomplete="off" required />
-            <select id="platform" aria-label="搜索平台">
-              <option value="aggregate">聚合</option>
-              <option value="kw">酷我</option>
-              <option value="kg">酷狗</option>
-              <option value="tx">QQ音乐</option>
-              <option value="wy">网易云</option>
-              <option value="mg">咪咕</option>
-            </select>
-            <button type="submit">搜索</button>
-          </form>
-      <div id="top-search-online-playlists" class="top-search-pane" hidden>
-            <input type="text" id="pl-keyword" placeholder="输入歌单关键词或粘贴歌单链接" aria-label="歌单关键词或分享链接" class="name-in" />
-            <button id="pl-search-btn">搜索 / 解析</button>
-          </div>
-      <kbd id="top-search-shortcut" aria-hidden="true">⌘ F</kbd>
-    </div>
-  </header>
+    </footer>
+  </aside>
 
   <main class="main">
     <div class="main-inner">
 
     <div class="section-chrome">
       <header class="section-heading">
-        <p id="section-eyebrow">YOUR PERSONAL LIBRARY</p>
-        <h1 id="section-title">我的音乐</h1>
-        <p id="section-description">一个只属于你的收藏空间</p>
+        <div class="section-heading-copy">
+          <p id="section-eyebrow">YOUR PERSONAL LIBRARY</p>
+          <h1 id="section-title">我的音乐</h1>
+          <p id="section-description">一个只属于你的收藏空间</p>
+        </div>
+        <div id="top-search" class="top-search" role="search">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/></svg>
+          <form id="library-entry-search" class="top-search-pane"><input type="search" id="library-entry-keyword" placeholder="搜索个人曲库" aria-label="搜索个人曲库" required></form>
+          <div class="top-search-pane" id="top-search-songs" hidden><input type="search" id="lib-songs-keyword" placeholder="搜索歌曲、歌手或专辑" aria-label="搜索曲库歌曲"></div>
+          <div class="top-search-pane" id="top-search-playlists" hidden><input type="search" id="lib-pl-keyword" placeholder="搜索曲库歌单" aria-label="搜索曲库歌单"></div>
+          <div class="top-search-pane" id="top-search-groups" hidden><input type="search" id="group-keyword" aria-label="搜索专辑或歌手"></div>
+          <form id="search-form" class="top-search-pane" hidden>
+                <input type="text" id="keyword" placeholder="搜索网络歌曲或歌手" aria-label="搜索网络歌曲或歌手" autocomplete="off" required />
+                <select id="platform" aria-label="搜索平台">
+                  <option value="aggregate">聚合</option>
+                  <option value="kw">酷我</option>
+                  <option value="kg">酷狗</option>
+                  <option value="tx">QQ音乐</option>
+                  <option value="wy">网易云</option>
+                  <option value="mg">咪咕</option>
+                </select>
+                <button type="submit">搜索</button>
+              </form>
+          <div id="top-search-online-playlists" class="top-search-pane" hidden>
+                <input type="text" id="pl-keyword" placeholder="输入歌单关键词或粘贴歌单链接" aria-label="歌单关键词或分享链接" class="name-in" />
+                <button id="pl-search-btn">搜索 / 解析</button>
+              </div>
+          <kbd id="top-search-shortcut" aria-hidden="true">⌘ F</kbd>
+        </div>
       </header>
       <nav id="section-rail" aria-label="当前分类的二级菜单"></nav>
     </div>
@@ -180,6 +172,7 @@
           </div>
         </div>
       </div>
+      <p class="hint">同名但内容不同的脚本会单独添加；相同脚本不会重复导入。</p>
       <div class="toolbar">
         <button id="refresh-sources">刷新</button>
         <span id="sources-summary"></span>
@@ -281,11 +274,12 @@
         <h2>客户端接口</h2>
         <dl class="api-guide-endpoints">
           <div><dt><code>GET /api/v1/client/connection</code></dt><dd>检查服务与密钥，不检查 Navidrome 连接。密钥无效返回 401。</dd></div>
-          <div><dt><code>GET /api/v1/client/download-options</code></dt><dd>查看默认音质、下载路径和刮削整理目标。目录路径相对服务端音乐根目录；选择目标时请传 ID，而不是路径。</dd></div>
+          <div><dt><code>GET /api/v1/client/download-options</code></dt><dd>查看默认音质、下载路径、整理目标及曲库路径映射。服务端目录相对音乐根目录；选择整理目标时请传 ID，而不是路径。</dd></div>
           <div><dt><code>GET /api/v1/client/sources</code></dt><dd>获取音源 ID、名称、启用状态及可用音质。不返回脚本。</dd></div>
           <div><dt><code>POST /api/v1/client/metadata/read</code></dt><dd>以 JSON <code>{"path":"歌手/专辑/歌曲.flac"}</code> 读取元数据。这里的路径是 Navidrome 返回的原始曲库路径。</dd></div>
           <div><dt><code>PATCH /api/v1/client/metadata</code></dt><dd>提交原始 <code>path</code>、读取返回的 <code>fingerprint</code> 与待修改的 <code>tags</code>，由服务端写回映射文件。</dd></div>
           <div><dt><code>POST /api/v1/client/download</code></dt><dd>提交 <code>{platform,musicInfo}</code>，其中 <code>musicInfo</code> 为原始搜索结果对象。201 表示已入队；用 <code>GET /api/v1/tasks/:id</code> 跟踪任务。</dd></div>
+          <div><dt><code>POST /api/v1/client/download/batch</code></dt><dd>批量入队，最多 200 首。响应按序号列出已接收和被拒绝的歌曲。</dd></div>
         </dl>
       </article>
       <article class="set-card api-guide">
@@ -304,40 +298,13 @@
       <!-- 曲库 -->
       <div id="settings-library" class="settings-sub" hidden>
         <form id="library-connection-form" class="set-card">
-          <h3>Navidrome 连接</h3>
+          <div class="library-connection-heading"><h3>Navidrome 连接</h3><p>设置曲库服务器和用于连接的账号。</p></div>
           <div class="set-row"><label for="library-url">服务器地址</label><input id="library-url" type="url" placeholder="http://navidrome:4533" autocomplete="off"></div>
           <div class="set-row"><label for="library-user">账号</label><input id="library-user" type="text" autocomplete="off"></div>
           <div class="set-row"><label for="library-password">密码</label><input id="library-password" type="password" autocomplete="new-password"></div>
           <div class="set-actions"><button type="button" id="library-connection-test" disabled>测试连接</button><button type="submit" id="library-connection-save" disabled>保存连接</button></div>
           <p id="library-connection-status" class="hint" role="status"></p>
         </form>
-        <div class="toolbar">
-          <button id="lib-refresh">刷新曲库</button>
-          <button id="lib-scan">扫描并刷新</button>
-          <span id="lib-summary"></span>
-        </div>
-        <div id="library-status" class="status"></div>
-      </div>
-      <!-- 刮削 -->
-      <div id="settings-scrape" class="settings-sub set-card" hidden>
-        <h3>下载文件刮削记录</h3>
-        <div class="toolbar">
-          <button id="scrape-refresh">刷新</button>
-          <button id="scrape-scan">触发 Navidrome 扫描</button>
-          <span id="scrape-summary"></span>
-        </div>
-        <div id="scrape-status" class="status"></div>
-        <div id="scrape-tasks"></div>
-      </div>
-      <!-- 健康 -->
-      <div id="settings-health" class="settings-sub set-card" hidden>
-        <h3>健康状态</h3>
-        <div class="toolbar">
-          <button id="run-smoke">立即冒烟测试</button>
-          <button id="refresh-health">刷新</button>
-          <span id="health-summary"></span>
-        </div>
-        <div id="health-matrix"></div>
       </div>
     </section>
 
@@ -365,10 +332,10 @@
 
   <!-- 全局播放器 -->
   <div id="global-player" class="global-player">
-    <div class="gp-segment gp-track">
-    <button type="button" id="gp-icon" class="gp-icon" title="正在播放" aria-label="打开正在播放"></button>
-    <div class="gp-info"><div id="gp-title" class="gp-title">未播放</div><div id="gp-sub" class="gp-sub">试听</div></div>
-    </div>
+    <button type="button" id="gp-open-player" class="gp-segment gp-track" title="展开播放页" aria-label="展开播放页" aria-haspopup="dialog" aria-controls="now-playing">
+      <span id="gp-icon" class="gp-icon" aria-hidden="true"></span>
+      <span class="gp-info"><span id="gp-title" class="gp-title">未播放</span><span id="gp-sub" class="gp-sub">试听</span></span>
+    </button>
     <div id="gp-progress" class="gp-segment gp-progress-wrap gp-progress" role="slider" tabindex="0" aria-label="播放进度" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" aria-disabled="true">
       <div id="gp-progress-fill" class="gp-progress-fill"></div>
       <span id="gp-current" class="gp-time">0:00</span>
@@ -387,17 +354,33 @@
       </details>
     <button id="gp-queue-btn" class="gp-segment gp-queue-btn" title="播放队列"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M3 6h.01"/><path d="M3 12h.01"/><path d="M3 18h.01"/></svg></button>
     <button id="gp-track-info" type="button" class="gp-segment gp-track-info" title="歌曲信息" aria-label="歌曲信息" aria-haspopup="dialog"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 10.8v6m0-9.6v1"/></svg></button>
+    <button id="gp-track-scrape" type="button" class="gp-segment" title="歌曲刮削" aria-label="歌曲刮削" aria-haspopup="dialog"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m4 20 4.5-1 11-11a2.5 2.5 0 0 0-3.5-3.5l-11 11L4 20Zm9.5-13 3.5 3.5"/></svg></button>
     </div>
   </div>
 
   <dialog id="now-playing" aria-labelledby="np-heading">
-    <div class="np-top"><span>音乐岛</span><button type="button" id="np-close" autofocus aria-label="关闭正在播放">收起 ⌄</button></div>
+    <div class="np-top">
+      <button type="button" id="np-close" autofocus aria-label="返回" title="返回">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m14 6-6 6 6 6"/></svg>
+      </button>
+    </div>
     <div class="np-grid">
-      <div id="np-art" class="np-art" aria-hidden="true">♫</div>
-      <div class="np-info"><p class="np-kicker">正在播放</p><h2 id="np-heading">未播放</h2><p id="np-detail"></p>
+      <div class="np-media-pane">
+        <div id="np-media" class="np-media">
+          <div id="np-art" class="np-art" aria-hidden="true">♫</div>
+        </div>
+        <div class="np-info"><h2 id="np-heading">未播放</h2><p id="np-detail"></p></div>
+      </div>
+      <section class="np-lyrics-pane" aria-label="歌词">
+        <p id="np-lyrics-status" role="status">暂无歌词</p>
+        <div id="np-lyrics-scroll" class="np-lyrics-scroll" tabindex="0" aria-label="歌词列表" hidden>
+          <ol id="np-lyrics" class="np-lyrics"></ol>
+        </div>
+      </section>
+      <div class="np-transport" role="group" aria-label="播放控制">
         <input id="np-seek" type="range" min="0" max="0" value="0" step="any" aria-label="播放进度" disabled>
         <div class="np-times"><span id="np-time">0:00</span><span id="np-duration">0:00</span></div>
-        <div class="np-actions"><button id="np-prev" type="button" aria-label="上一首"></button><button id="np-play" type="button" aria-label="播放或暂停"></button><button id="np-next" type="button" aria-label="下一首"></button><button id="np-queue" type="button">播放队列</button></div>
+        <div class="np-actions"><button id="np-prev" type="button" aria-label="上一首"></button><button id="np-play" type="button" aria-label="播放"></button><button id="np-next" type="button" aria-label="下一首"></button><button id="np-queue" type="button">播放队列</button></div>
       </div>
     </div>
   </dialog>
@@ -430,8 +413,18 @@
     <header class="track-info-head"><div><p>歌曲信息</p><h2 id="track-info-heading"></h2></div><button type="button" id="track-info-close" class="back-btn" aria-label="关闭">×</button></header>
     <div id="track-info-body"></div>
   </dialog>
-  <script src="/app.js?v=studio-17"></script>
-  <script src="/track-info.js?v=2"></script>
-  <script src="/now-playing.js?v=3"></script>
+  <dialog id="track-workspace" aria-labelledby="track-workspace-title">
+    <header class="work-head">
+      <button type="button" id="track-workspace-close" class="back-btn" autofocus>← 返回</button>
+      <div><p class="work-kicker">歌曲刮削</p><h2 id="track-workspace-title"></h2></div>
+    </header>
+    <div class="work-grid">
+      <section class="work-pane" aria-labelledby="work-edit-title"><header class="work-pane-title"><span>01</span><h3 id="work-edit-title">歌曲文件</h3></header><div id="track-workspace-edit"></div></section>
+      <section class="work-pane" aria-labelledby="work-candidate-title"><header class="work-pane-title"><span>02</span><h3 id="work-candidate-title">匹配候选</h3></header><div id="track-workspace-candidates"></div></section>
+    </div>
+  </dialog>
+  <script src="/app.js?v=studio-23"></script>
+  <script src="/track-info.js?v=7"></script>
+  <script src="/now-playing.js?v=5"></script>
 </body>
 </html>

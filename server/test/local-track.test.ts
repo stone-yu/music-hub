@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import {
   appendFileSync, chmodSync, linkSync, mkdirSync, mkdtempSync, readFileSync,
   readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync,
@@ -9,8 +10,10 @@ import os from 'node:os'
 import path from 'node:path'
 import { test, type TestContext } from 'node:test'
 import Fastify from 'fastify'
+import Database from 'better-sqlite3'
 import { createSession, destroySession, SESSION_COOKIE } from '../src/core/auth/index.js'
 import { config } from '../src/core/config.js'
+import { createLocalTrackIndex } from '../src/core/db/local-track-index.js'
 import { NavidromeClient } from '../src/core/navidrome/client.js'
 import { LocalTrackService, mappedTrackPath, runLocalMedia, type LocalTrackDependencies } from '../src/core/scrape/local-track.js'
 import { registerAuthGuard } from '../src/routes/auth.js'
@@ -139,6 +142,8 @@ test('metadata resolves the longest component prefix without trying a broader di
 
 const clientReadUrl = '/api/v1/client/metadata/read'
 const clientEditUrl = '/api/v1/client/metadata'
+const clientCoverUrl = '/api/v1/client/metadata/cover/read'
+const clientCapabilitiesUrl = '/api/v1/client/metadata/capabilities'
 const testApiKey = 'test-local-track-appkey'
 
 async function clientApp(t: TestContext, service: LocalTrackService, onUpdated?: () => void) {
@@ -153,7 +158,7 @@ async function clientApp(t: TestContext, service: LocalTrackService, onUpdated?:
   return app
 }
 
-test('both client metadata routes require an APPKEY even without global auth or with a valid session', async t => {
+test('all client metadata routes require an APPKEY without global auth or with a valid session', async t => {
   const f = fixture(t)
   let mappingReads = 0
   const service = new LocalTrackService({ ...f.setup, getMappings: () => { mappingReads++; return f.setup.getMappings() } })
@@ -162,9 +167,9 @@ test('both client metadata routes require an APPKEY even without global auth or 
   t.after(() => destroySession(token))
   for (const enabled of [false, true]) {
     config.auth.enabled = enabled
-    for (const [method, url] of [['POST', clientReadUrl], ['PATCH', clientEditUrl]] as const) {
+    for (const [method, url] of [['POST', clientReadUrl], ['PATCH', clientEditUrl], ['POST', clientCoverUrl], ['GET', clientCapabilitiesUrl]] as const) {
       for (const headers of [{}, { 'x-api-key': 'not-the-key' }, { cookie: `${SESSION_COOKIE}=${token}` }]) {
-        const response = await app.inject({ method, url, headers, payload: { path: `${remotePrefix}/${f.songPath}` } })
+        const response = await app.inject({ method, url, headers, ...(method === 'GET' ? {} : { payload: { path: `${remotePrefix}/${f.songPath}` } }) })
         assert.equal(response.statusCode, 401, response.body)
       }
     }
@@ -174,6 +179,37 @@ test('both client metadata routes require an APPKEY even without global auth or 
   const unset = await app.inject({ method: 'POST', url: clientReadUrl, headers: { 'x-api-key': testApiKey }, payload: { path: `${remotePrefix}/${f.songPath}` } })
   assert.equal(unset.statusCode, 401)
   assert.equal(mappingReads, 0)
+})
+
+test('web metadata failures report the attempted mapped file without exposing it to APPKEY callers', async t => {
+  const f = fixture(t)
+  const service = new LocalTrackService({ ...f.setup, runMedia: async () => '{"streams":[]}' })
+  const app = await clientApp(t, service)
+  config.auth.enabled = true
+  const token = createSession()
+  t.after(() => destroySession(token))
+  const webHeaders = { cookie: `${SESSION_COOKIE}=${token}` }
+  const keyHeaders = { 'x-api-key': testApiKey }
+  const url = '/api/v1/local-tracks/song-1'
+
+  const missing = await app.inject({ url, headers: webHeaders })
+  assert.equal(missing.statusCode, 404)
+  assert.equal(missing.json().localAttemptPath, f.file)
+  writeFileSync(f.file, 'invalid audio fixture')
+  const probe = await app.inject({ url, headers: webHeaders })
+  assert.equal(probe.statusCode, 422)
+  assert.equal(probe.headers['cache-control'], 'no-store')
+  assert.equal(probe.json().code, 'probe_failed')
+  assert.equal(probe.json().localAttemptPath, f.file)
+  const byId = await app.inject({ url, headers: keyHeaders })
+  const byPath = await app.inject({ method: 'POST', url: clientReadUrl, headers: keyHeaders, payload: { path: `${remotePrefix}/${f.songPath}` } })
+  for (const response of [byId, byPath]) {
+    assert.equal(response.statusCode, 422)
+    assert.equal(response.json().localAttemptPath, undefined)
+    assert.ok(!response.body.includes(f.dataRoot))
+  }
+  f.mapping.localDir = path.dirname(f.dataRoot)
+  assert.equal((await app.inject({ url, headers: webHeaders })).json().localAttemptPath, undefined)
 })
 
 test('client metadata validates the whole body before mapping and rejects files outside trusted mappings', async t => {
@@ -258,7 +294,7 @@ test('client read and PATCH share the ID metadata cache and atomically update th
   assert.equal(initial.localDisplayPath, `Nested Library/${path.basename(f.file)}`)
   assert.ok(!Object.hasOwn(initial, 'id'))
   assert.equal(lookups, 0)
-  assert.deepEqual((await readId()).json(), { id: 'song-1', ...initial })
+  assert.deepEqual((await readId()).json(), { id: 'song-1', hasArtwork: true, ...initial })
   assert.equal(lookups, 1)
   assert.equal(mediaCalls, 1)
   assert.equal(updates, 0)
@@ -289,7 +325,7 @@ test('client read and PATCH share the ID metadata cache and atomically update th
   assert.equal(stale.statusCode, 409, stale.body)
   assert.equal(stale.json().code, 'file_changed')
   assert.deepEqual((await readClient()).json(), result)
-  assert.deepEqual((await readId()).json(), { id: 'song-1', ...result })
+  assert.deepEqual((await readId()).json(), { id: 'song-1', hasArtwork: true, ...result })
   assert.equal(mediaCalls, callsAfterUpdate)
   assert.equal(updates, 1)
 })
@@ -430,6 +466,38 @@ test('route probes only on demand; a changed stat invalidates the bounded metada
   assert.equal(probes, 2)
 })
 
+test('concurrent reads share a probe, retry failures, and do not reuse a changed file', async t => {
+  const f = fixture(t)
+  writeFileSync(f.file, 'fixture')
+  const output = JSON.stringify({ format: { format_name: 'mp3', tags: { title: 'Fixture' } }, streams: [{ codec_type: 'audio', codec_name: 'mp3' }] })
+  let probes = 0
+  let complete: (value: string) => void = () => assert.fail('probe not started')
+  const service = new LocalTrackService({ ...f.setup, runMedia: () => {
+    probes++
+    return new Promise(resolve => { complete = resolve })
+  } })
+  const read = () => service.readByPath({ path: `${remotePrefix}/${f.songPath}` })
+  const concurrent = Promise.allSettled([read(), read()])
+  assert.equal(probes, 1)
+  complete('{}')
+  for (const result of await concurrent) {
+    assert.equal(result.status, 'rejected')
+    if (result.status === 'rejected') assert.equal(result.reason.code, 'probe_failed')
+  }
+  const retry = read()
+  assert.equal(probes, 2)
+  complete(output)
+  const first = await retry
+  assert.equal(first.title, 'Fixture')
+  assert.equal((await read()).fingerprint, first.fingerprint)
+  assert.equal(probes, 2)
+  appendFileSync(f.file, ' changed')
+  const fresh = read()
+  assert.equal(probes, 3)
+  complete(output)
+  assert.notEqual((await fresh).fingerprint, first.fingerprint)
+})
+
 for (const format of ['mp3', 'flac']) {
   test(`explicit ${format} PATCH replaces the same path and keeps unselected tags, audio and cover`, media, async t => {
     const f = fixture(t, format, { cover: true })
@@ -464,8 +532,93 @@ for (const format of ['mp3', 'flac']) {
     assert.equal(tags.catalogue, 'Unselected tag')
     assert.equal(tags.track, '3/12')
     assert.deepEqual((await app.inject({ method: 'GET', url })).json(), result.json())
+    // Do not let the write service's staged-summary cache stand in for an on-disk read.
+    assert.deepEqual(await new LocalTrackService(f.setup).read('song-1'), result.json())
   })
 }
+
+function coverImage(parentDir: string, ext: 'jpg' | 'png', color = 'blue', size = '32x24') {
+  const file = path.join(parentDir, `test-${color}.${ext}`)
+  command('ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', `color=c=${color}:s=${size}:r=1`, '-frames:v', '1', '-threads', '1', file)
+  const bytes = readFileSync(file)
+  return { mimeType: ext === 'jpg' ? 'image/jpeg' : 'image/png', base64: bytes.toString('base64') }
+}
+
+for (const [format, ext] of [['mp3', 'png'], ['flac', 'jpg']] as const) {
+  for (const existingArtwork of [false, true]) {
+    test(`web ${format} writes ${ext} artwork ${existingArtwork ? 'and selected text' : 'alone'} and a fresh service reads it back`, media, async t => {
+      const f = fixture(t, format, { cover: existingArtwork })
+      f.generate()
+      chmodSync(f.file, 0o640)
+      const cover = coverImage(f.dataRoot, ext)
+      const before = statSync(f.file)
+      const audioHash = hashStream(f.file, '0:a')
+      const oldCoverHash = existingArtwork ? hashStream(f.file, '0:v') : null
+      let updates = 0
+      const app = Fastify()
+      t.after(() => app.close())
+      await app.register(localTrackRoutes, { localTrackService: new LocalTrackService(f.setup), onUpdated: () => { updates++ } })
+      const url = '/api/v1/local-tracks/song-1'
+      const first = await app.inject(url)
+      assert.equal(first.statusCode, 200, first.body)
+      const initial = first.json()
+      assert.equal(initial.hasArtwork, existingArtwork)
+      const tags = existingArtwork ? { title: 'Updated with cover', lyrics: null } : undefined
+      const payload = { fingerprint: initial.fingerprint, ...(tags ? { tags } : {}), cover }
+      const saved = await app.inject({ method: 'PATCH', url: `${url}/metadata`, payload })
+      assert.equal(saved.statusCode, 200, saved.body)
+      const { artworkWritten, ...metadata } = saved.json()
+      assert.equal(artworkWritten, true)
+      assert.equal(metadata.hasArtwork, true)
+      assert.equal(metadata.title, tags?.title ?? initial.title)
+      assert.equal(metadata.lyrics, tags ? null : initial.lyrics)
+      assert.equal(metadata.artist, initial.artist)
+      assert.equal(metadata.trackNumber, initial.trackNumber)
+      assert.notEqual(metadata.fingerprint, initial.fingerprint)
+      assert.equal(updates, 1)
+      assert.notEqual(statSync(f.file).ino, before.ino)
+      assert.equal(statSync(f.file).mode, before.mode)
+      assert.equal(statSync(f.file).uid, before.uid)
+      assert.equal(statSync(f.file).gid, before.gid)
+      assert.deepEqual(readdirSync(f.parentDir), [path.basename(f.file)])
+      assert.equal(hashStream(f.file, '0:a'), audioHash)
+      const actualCoverHash = hashStream(f.file, '0:v')
+      const expectedCoverHash = createHash('sha256').update(Buffer.from(cover.base64, 'base64')).digest('hex')
+      assert.equal(actualCoverHash.trim(), `SHA256=${expectedCoverHash}`)
+      assert.notEqual(actualCoverHash, oldCoverHash)
+      const { format: { tags: actualTags }, streams } = ffprobe(f.file)
+      assert.equal(actualTags.catalogue, 'Unselected tag')
+      assert.equal(actualTags.track, '1/12')
+      assert.equal(streams.filter((stream: { disposition: { attached_pic: number } }) => stream.disposition.attached_pic).length, 1)
+      assert.equal(streams[1].tags.comment, 'Cover (front)')
+      assert.deepEqual((await app.inject(url)).json(), metadata)
+      assert.deepEqual(await new LocalTrackService(f.setup).read('song-1'), metadata)
+      const stale = await app.inject({ method: 'PATCH', url: `${url}/metadata`, payload })
+      assert.equal(stale.statusCode, 409, stale.body)
+      await assert.rejects(new LocalTrackService(f.setup).update('song-1', payload), expectCode('file_changed'))
+      assert.equal(updates, 1)
+    })
+  }
+}
+
+test('invalid Web and APPKEY cover payloads never replace the audio file', media, async t => {
+  const f = fixture(t, 'flac')
+  f.generate()
+  const bytes = readFileSync(f.file)
+  const service = new LocalTrackService(f.setup)
+  const app = await clientApp(t, service)
+  const { fingerprint } = await service.read('song-1')
+  const url = '/api/v1/local-tracks/song-1/metadata'
+  const valid = coverImage(f.dataRoot, 'jpg')
+  for (const cover of [{ ...valid, base64: 'ZmFrZQ==' }, { ...valid, mimeType: 'image/svg+xml' }, { ...valid, url: 'https://p2.music.126.net/unused' }]) {
+    const response = await app.inject({ method: 'PATCH', url, payload: { fingerprint, cover } })
+    assert.equal(response.statusCode, 400)
+  }
+  const client = await app.inject({ method: 'PATCH', url: clientEditUrl, headers: { 'x-api-key': testApiKey },
+    payload: { path: `${remotePrefix}/${f.songPath}`, fingerprint, tags: { title: 'No change' }, cover: { mimeType: 'image/svg+xml', base64: valid.base64 } } })
+  assert.equal(client.statusCode, 400)
+  assert.deepEqual(readFileSync(f.file), bytes)
+})
 
 test('read-only media and hardlinked tracks cannot be edited', media, async t => {
   const f = fixture(t, 'wav')
@@ -537,3 +690,141 @@ test('racing writes or an out-of-band edit leave the source and directory intact
   assert.deepEqual(readFileSync(f.file), changed)
   assert.deepEqual(readdirSync(f.parentDir), [path.basename(f.file)])
 })
+
+
+test('reopens the SQLite metadata index without media probes and revalidates path and stat', media, async t => {
+  const f = fixture(t, 'flac', { cover: true })
+  f.generate()
+  const dbPath = path.join(f.dataRoot, 'metadata.sqlite')
+  let probes = 0
+  const runMedia: NonNullable<LocalTrackDependencies['runMedia']> = (tool, args, fds) => {
+    if (tool === 'ffprobe') probes++
+    return runLocalMedia(tool, args, fds)
+  }
+  const firstDb = new Database(dbPath)
+  const start = new LocalTrackService({ ...f.setup, runMedia, index: createLocalTrackIndex(() => firstDb) })
+  assert.equal(probes, 0)
+  const before = await start.read('song-1')
+  assert.equal(probes, 1)
+  firstDb.close()
+
+  const nextDb = new Database(dbPath)
+  t.after(() => nextDb.close())
+  const restarted = new LocalTrackService({ ...f.setup, runMedia, index: createLocalTrackIndex(() => nextDb),
+    getMappings: () => ({ ...f.setup.getMappings(), revision: 'new-process-connection' }),
+  })
+  assert.equal(probes, 1)
+  const body = { path: `${remotePrefix}/${f.songPath}` }
+  const { fingerprint, ...after } = await restarted.readByPath(body)
+  assert.deepEqual({ ...after, id: before.id, fingerprint: before.fingerprint }, before)
+  assert.notEqual(fingerprint, before.fingerprint)
+  assert.equal(probes, 1, 'unchanged first read after restart used zero probes')
+  const cover = await restarted.readCoverByPath(body)
+  assert.equal(cover.mimeType, 'image/jpeg')
+  assert.equal(probes, 1, 'cover extraction uses persisted stream selection')
+  await assert.rejects(restarted.updateByPath({ ...body, fingerprint: before.fingerprint, tags: { title: 'Stale' } }), expectCode('file_changed'))
+  chmodSync(f.file, 0o640)
+  const changed = await restarted.readByPath(body)
+  assert.notEqual(changed.fingerprint, fingerprint)
+  assert.equal(probes, 2, 'stat change invalidates the persisted summary')
+  const saved = await restarted.updateByPath({ ...body, fingerprint: changed.fingerprint, tags: { title: 'Indexed save' } })
+  assert.equal(probes, 3, 'warm save verifies the staged output without probing the source again')
+  const afterSave = new LocalTrackService({ ...f.setup, runMedia, index: createLocalTrackIndex(() => nextDb) })
+  assert.equal((await afterSave.readByPath(body)).title, saved.title)
+  assert.equal(probes, 3, 'successful save replaces the persisted summary')
+  const replacement = path.join(f.localDir, 'replacement.flac')
+  writeFileSync(replacement, readFileSync(f.file))
+  assert.equal(realpathSync(f.file), f.file)
+  rmSync(f.file)
+  symlinkSync(replacement, f.file)
+  await assert.rejects(restarted.readByPath(body), expectCode('local_track_unavailable'))
+  assert.equal(probes, 3)
+})
+
+test('metadata index replaces the entry for each path and bounds row and payload count', t => {
+  const db = new Database(':memory:')
+  t.after(() => db.close())
+  const index = createLocalTrackIndex(() => db, 2)
+  index.put('a', '1', { title: 'one' })
+  index.put('b', '2', { title: 'two' })
+  index.put('a', '3', { title: 'three' })
+  assert.equal(index.get('a', '1'), undefined)
+  assert.deepEqual(index.get('b', '2'), { title: 'two' })
+  index.put('c', '4', { title: 'four' })
+  assert.equal(index.get('b', '2'), undefined)
+  assert.deepEqual(index.get('a', '3'), { title: 'three' })
+  assert.deepEqual(index.get('c', '4'), { title: 'four' })
+  index.put('d', '5', { title: 'x'.repeat(32 * 1024) })
+  assert.equal(index.get('d', '5'), undefined)
+  db.prepare('UPDATE local_track_metadata_index SET summary = ? WHERE file_key = ?').run('{', 'a')
+  assert.equal(index.get('a', '3'), undefined)
+})
+
+test('APPKEY can discover capabilities and read and safely replace embedded artwork', media, async t => {
+  const f = fixture(t, 'flac')
+  f.generate()
+  let updated = 0
+  const service = new LocalTrackService(f.setup)
+  const app = await clientApp(t, service, () => { updated++ })
+  const headers = { 'x-api-key': testApiKey }
+  const payload = { path: `${remotePrefix}/${f.songPath}` }
+  const capabilities = await app.inject({ method: 'GET', url: clientCapabilitiesUrl, headers })
+  assert.equal(capabilities.statusCode, 200)
+  assert.equal(capabilities.headers['cache-control'], 'no-store')
+  const formats = capabilities.json().formats
+  assert.ok(formats.flac.readableFields.includes('fileName'))
+  assert.ok(formats.mp3.writableFields.includes('isrc'))
+  assert.deepEqual(formats.other.writableFields, [])
+  assert.equal(formats.other.cover.read, false)
+  const read = (url = clientCoverUrl) => app.inject({ method: 'POST', url, headers, payload })
+  assert.equal((await read()).json().code, 'cover_unavailable')
+  const before = (await read(clientReadUrl)).json()
+  assert.equal(before.fileName, path.basename(f.songPath))
+  assert.deepEqual(before.capabilities, formats.flac)
+  assert.equal(before.hasArtwork, false)
+  const cover = coverImage(f.dataRoot, 'png')
+  const updatedResult = await app.inject({ method: 'PATCH', url: clientEditUrl, headers, payload: { ...payload, fingerprint: before.fingerprint, cover } })
+  assert.equal(updatedResult.statusCode, 200, updatedResult.body)
+  assert.equal(updatedResult.json().artworkWritten, true)
+  assert.equal(updatedResult.json().hasArtwork, true)
+  assert.equal(updated, 1)
+  for (const response of [await read(), await app.inject('/api/v1/local-tracks/song-1/cover')]) {
+    assert.equal(response.statusCode, 200, response.body)
+    assert.equal(response.headers['content-type'], 'image/png')
+    assert.equal(response.headers['x-content-type-options'], 'nosniff')
+    assert.equal(response.headers['cache-control'], 'no-store')
+    assert.deepEqual(response.rawPayload, Buffer.from(cover.base64, 'base64'))
+  }
+})
+
+for (const format of ['mp3', 'flac']) {
+  test(`${format} expanded fields round-trip and paired totals preserve unselected numbers`, media, async t => {
+    const f = fixture(t, format)
+    f.generate()
+    let probes = 0
+    const service = new LocalTrackService({ ...f.setup, runMedia(tool, args, fds) {
+      if (tool === 'ffprobe') probes++
+      return runLocalMedia(tool, args, fds)
+    } })
+    const before = await service.read('song-1')
+    assert.equal(before.trackNumber, 1)
+    assert.equal(before.trackTotal, 12)
+    assert.equal(probes, 1)
+    const fields = { isrc: 'USAAA2600001', lyricist: '词作者', language: 'zho', copyright: 'Rights', publisher: 'Publisher',
+      bpm: 120, compilation: 0, trackTotal: 15, discNumber: 2, discTotal: 3 }
+    const writable = new Set<string>(before.capabilities.writableFields)
+    for (const field of Object.keys(fields)) assert.ok(writable.has(field), field)
+    const saved = await service.update('song-1', { fingerprint: before.fingerprint, tags: fields })
+    assert.equal(probes, 2, 'warm verified edit only probes the staged output')
+    const fresh = await new LocalTrackService(f.setup).read('song-1')
+    for (const [field, expected] of Object.entries(fields)) assert.equal(Reflect.get(fresh, field), expected, field)
+    assert.equal(fresh.trackNumber, 1)
+    assert.equal(fresh.title, 'Original')
+    const cleared = await service.update('song-1', { fingerprint: saved.fingerprint, tags: { discNumber: null, trackTotal: null, compilation: null } })
+    assert.equal(cleared.discNumber, null)
+    assert.equal(cleared.discTotal, 3)
+    assert.equal(cleared.trackTotal, null)
+    assert.equal(cleared.trackNumber, 1)
+    assert.equal(cleared.compilation, null)
+  })
+}

@@ -2,20 +2,29 @@ import { spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import {
   closeSync, constants, fchmodSync, fchownSync, fstatSync, fsyncSync,
-  lstatSync, openSync, readSync, renameSync, unlinkSync, type BigIntStats,
+  lstatSync, openSync, readSync, renameSync, unlinkSync, writeSync, type BigIntStats,
 } from 'node:fs'
 import path from 'node:path'
+import sharp from 'sharp'
+import type { LocalTrackIndex } from '../db/local-track-index.js'
 
 const TAG_KEYS = {
   title: 'title', artist: 'artist', album: 'album', albumArtist: 'album_artist',
   genre: 'genre', date: 'date', trackNumber: 'track', discNumber: 'disc',
   composer: 'composer', comment: 'comment', lyrics: 'lyrics',
+  isrc: 'isrc', lyricist: 'lyricist', language: 'language', copyright: 'copyright',
+  publisher: 'publisher', bpm: 'bpm', compilation: 'compilation', trackTotal: 'tracktotal', discTotal: 'disctotal',
 } as const
 const FIELD_NAMES = Object.keys(TAG_KEYS) as TagField[]
 type TagField = keyof typeof TAG_KEYS
-type TagValues = {
-  [K in TagField]: (K extends 'trackNumber' | 'discNumber' ? number : string) | null
-}
+type NumericField = 'trackNumber' | 'discNumber' | 'trackTotal' | 'discTotal' | 'bpm' | 'compilation'
+const NUMERIC_FIELDS = new Set<TagField>(['trackNumber', 'discNumber', 'trackTotal', 'discTotal', 'bpm', 'compilation'])
+type TagValues = { [K in TagField]: (K extends NumericField ? number : string) | null }
+const AUDIO_PROPERTIES = ['duration', 'bitRate', 'sampleRate', 'channels', 'bitDepth'] as const
+const READABLE_FIELDS = [...FIELD_NAMES, 'fileName', 'size', 'format', ...AUDIO_PROPERTIES]
+const PAIRS = [['trackNumber', 'trackTotal'], ['discNumber', 'discTotal']] as const
+const NUMBER_PAIRS = new Set<TagField>(PAIRS.flat())
+const writableFields = (format?: WriteFormat) => format ? FIELD_NAMES : []
 type Tags = Partial<TagValues>
 type TagMap = Record<string, string>
 type WriteFormat = 'mp3' | 'flac'
@@ -49,6 +58,7 @@ export interface LocalTrackMetadata extends TagValues {
   id?: string
   path: string
   localDisplayPath: string
+  fileName: string
   size: number
   format: string | null
   duration: number | null
@@ -58,6 +68,8 @@ export interface LocalTrackMetadata extends TagValues {
   bitDepth: number | null
   editable: boolean
   fingerprint: string
+  hasArtwork: boolean
+  capabilities: ReturnType<typeof trackCapabilities>
 }
 
 export class LocalTrackError extends Error {
@@ -66,9 +78,11 @@ export class LocalTrackError extends Error {
   }
 }
 
-function error(code: 'invalid' | 'unmapped' | 'notFound' | 'path' | 'conflict' | 'uneditable' | 'busy' | 'toolUnavailable' | 'probe' | 'remux' | 'preserve' | 'io'): LocalTrackError {
+function error(code: 'invalid' | 'cover' | 'coverUnavailable' | 'unmapped' | 'notFound' | 'path' | 'conflict' | 'uneditable' | 'busy' | 'toolUnavailable' | 'probe' | 'remux' | 'preserve' | 'io'): LocalTrackError {
   const errors = {
     invalid: [400, 'invalid_metadata', '元数据请求无效，或包含不可编辑字段。'],
+    cover: [400, 'invalid_cover', '封面须为有效的 JPEG 或 PNG，大小不超过 5 MiB，边长不超过 4096 像素。'],
+    coverUnavailable: [404, 'cover_unavailable', '没有可安全读取的内嵌 JPEG 或 PNG 封面。'],
     unmapped: [409, 'library_not_mapped', '尚未配置本地曲库目录映射，请先在设置中配置。'],
     notFound: [404, 'track_not_found', 'Navidrome 未返回这首歌。'],
     path: [404, 'local_track_unavailable', '无法安全定位本地音频，请检查曲库目录映射和文件。'],
@@ -139,21 +153,55 @@ function parseClientPath(value: unknown): string {
   return value
 }
 
-type TrackPatch = { fingerprint: string; tags: Tags }
+const MAX_COVER_BYTES = 5 * 1024 * 1024
+export const MAX_COVER_BASE64_LENGTH = 4 * Math.ceil(MAX_COVER_BYTES / 3)
+const MAX_COVER_DIMENSION = 4096
+const COVER_MIME_TYPES = ['image/jpeg', 'image/png'] as const
+function trackCapabilities(format: string | null, writable?: WriteFormat) {
+  return {
+    readableFields: READABLE_FIELDS,
+    writableFields: writableFields(writable),
+    cover: {
+      read: format === 'mp3' || format === 'flac', write: !!writable,
+      mimeTypes: COVER_MIME_TYPES, maxBytes: MAX_COVER_BYTES, maxDimension: MAX_COVER_DIMENSION,
+    },
+  }
+}
+export function localTrackCapabilities() {
+  return { formats: { mp3: trackCapabilities('mp3', 'mp3'), flac: trackCapabilities('flac', 'flac'), other: trackCapabilities(null) } }
+}
+const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
+type Cover = { format: 'jpeg' | 'png'; bytes: Buffer }
+type TrackPatch = { fingerprint: string; tags: Tags; cover?: Cover }
+
+function parseCover(value: unknown): Cover {
+  if (!row(value) || Object.keys(value).some(key => key !== 'mimeType' && key !== 'base64')
+    || (value.mimeType !== 'image/jpeg' && value.mimeType !== 'image/png')
+    || typeof value.base64 !== 'string' || !value.base64.length || value.base64.length > MAX_COVER_BASE64_LENGTH
+    || value.base64.length % 4 !== 0) throw error('cover')
+  const bytes = Buffer.from(value.base64, 'base64')
+  if (!bytes.length || bytes.length > MAX_COVER_BYTES || bytes.toString('base64') !== value.base64) throw error('cover')
+  const format = value.mimeType === 'image/jpeg' ? 'jpeg' : 'png'
+  if (format === 'png' ? !bytes.subarray(0, 8).equals(PNG_SIGNATURE)
+    : bytes[0] !== 255 || bytes[1] !== 216 || bytes[2] !== 255) throw error('cover')
+  return { format, bytes }
+}
 
 function parsePatch(body: unknown): TrackPatch {
-  if (!row(body) || Object.keys(body).some(key => key !== 'fingerprint' && key !== 'tags')
-    || typeof body.fingerprint !== 'string' || !/^[a-f0-9]{64}$/u.test(body.fingerprint) || !row(body.tags)) throw error('invalid')
-  const entries = Object.entries(body.tags)
+  if (!row(body) || Object.keys(body).some(key => key !== 'fingerprint' && key !== 'tags' && key !== 'cover')
+    || typeof body.fingerprint !== 'string' || !/^[a-f0-9]{64}$/u.test(body.fingerprint)) throw error('invalid')
+  const cover = Object.hasOwn(body, 'cover') ? parseCover(body.cover) : undefined
+  const entries = row(body.tags) ? Object.entries(body.tags) : cover && !Object.hasOwn(body, 'tags') ? [] : null
   const values: [string, string | number | null][] = []
-  if (!entries.length || entries.length > FIELD_NAMES.length) throw error('invalid')
+  if (!entries || (!entries.length && !cover) || entries.length > FIELD_NAMES.length) throw error('invalid')
   for (const [key, value] of entries) {
     if (!Object.hasOwn(TAG_KEYS, key)) throw error('invalid')
     if (value === null || value === '') {
       values.push([key, null]) // explicit removal; omitted fields stay unchanged
-    } else if (key === 'trackNumber' || key === 'discNumber') {
+    } else if (NUMERIC_FIELDS.has(key as TagField)) {
       const number = typeof value === 'string' && /^\d{1,4}$/u.test(value) ? Number(value) : value
-      if (typeof number !== 'number' || !Number.isInteger(number) || number < 1 || number > 9999) throw error('invalid')
+      if (typeof number !== 'number' || !Number.isInteger(number)
+        || (key === 'compilation' ? number !== 0 && number !== 1 : number < 1 || number > 9999)) throw error('invalid')
       values.push([key, number])
     } else {
       if (typeof value !== 'string' || !value.trim() || value.length > (key === 'lyrics' ? 32_768 : 2048)
@@ -161,7 +209,7 @@ function parsePatch(body: unknown): TrackPatch {
       values.push([key, value])
     }
   }
-  return { fingerprint: body.fingerprint, tags: Object.fromEntries(values) as Tags }
+  return { fingerprint: body.fingerprint, tags: Object.fromEntries(values) as Tags, cover }
 }
 
 const AUDIO_FORMATS = 'mp3,flac,mov,ogg,wav,aac,ape,aiff,asf,wv,tta,dsf'
@@ -169,12 +217,31 @@ const INPUT_OPTIONS = ['-protocol_whitelist', 'file', '-format_whitelist', AUDIO
 const FD_ROOT = process.platform === 'linux' ? '/proc/self/fd' : '/dev/fd'
 const FD_INPUT = `file:${FD_ROOT}/3`
 const FD_OUTPUT = `file:${FD_ROOT}/4`
+const FD_COVER = `file:${FD_ROOT}/5`
+const stageFlags = constants.O_CREAT | constants.O_EXCL | constants.O_RDWR | constants.O_NOFOLLOW
 const CACHE_SIZE = 128
 const CACHE_TTL_MS = 5 * 60_000
 const MAX_MEDIA_JOBS = 4
 let mediaJobs = 0
 
-export async function runLocalMedia(tool: MediaTool, args: string[], fds: number[]): Promise<string> {
+async function validateCover(cover: Cover): Promise<{ width: number; height: number }> {
+  if (mediaJobs >= MAX_MEDIA_JOBS) throw error('busy')
+  mediaJobs++
+  try {
+    const image = sharp(cover.bytes, { failOn: 'warning', limitInputPixels: MAX_COVER_DIMENSION ** 2 })
+    const { format, width, height, pages } = await image.metadata()
+    if (format !== cover.format || !width || !height || width > MAX_COVER_DIMENSION || height > MAX_COVER_DIMENSION
+      || (pages ?? 1) !== 1) throw error('cover')
+    await image.stats() // Force decoding; a matching header alone does not validate image data.
+    return { width, height }
+  } catch {
+    throw error('cover')
+  } finally {
+    mediaJobs--
+  }
+}
+
+async function runMediaBytes(tool: MediaTool, args: string[], fds: number[], limit = 2 * 1024 * 1024, extractingCover = false): Promise<Buffer> {
   if (mediaJobs >= MAX_MEDIA_JOBS) throw error('busy')
   mediaJobs++
   try {
@@ -183,18 +250,18 @@ export async function runLocalMedia(tool: MediaTool, args: string[], fds: number
       const stdout: Buffer[] = []
       let size = 0
       let stopped = false
-      const timer = setTimeout(() => { stopped = true; child.kill('SIGKILL') }, tool === 'ffprobe' ? 12_000 : 60_000)
+      const timer = setTimeout(() => { stopped = true; child.kill('SIGKILL') }, tool === 'ffprobe' || extractingCover ? 12_000 : 60_000)
       child.stdout!.on('data', (chunk: Buffer) => {
         size += chunk.byteLength
-        if (size > 2 * 1024 * 1024) { stopped = true; child.kill('SIGKILL') }
+        if (size > limit) { stopped = true; child.kill('SIGKILL') }
         else stdout.push(chunk)
       })
       let unavailable = false
       child.on('error', (err: NodeJS.ErrnoException) => { unavailable = err.code === 'ENOENT' })
       child.on('close', code => {
         clearTimeout(timer)
-        if (!stopped && code === 0) resolve(Buffer.concat(stdout).toString('utf8'))
-        else reject(error(unavailable ? 'toolUnavailable' : tool === 'ffprobe' ? 'probe' : 'remux'))
+        if (!stopped && code === 0) resolve(Buffer.concat(stdout))
+        else reject(error(unavailable ? 'toolUnavailable' : extractingCover ? 'coverUnavailable' : tool === 'ffprobe' ? 'probe' : 'remux'))
       })
     })
   } finally {
@@ -202,10 +269,18 @@ export async function runLocalMedia(tool: MediaTool, args: string[], fds: number
   }
 }
 
+export async function runLocalMedia(tool: MediaTool, args: string[], fds: number[]): Promise<string> {
+  return (await runMediaBytes(tool, args, fds)).toString('utf8')
+}
+
 const identify = (stat: BigIntStats): string => `${stat.dev}:${stat.ino}`
 const statKey = (stat: BigIntStats): string => [identify(stat), stat.size, stat.mode, stat.uid, stat.gid, stat.nlink, stat.mtimeNs, stat.ctimeNs].join(':')
 const fingerprintOf = (file: string, stat: BigIntStats, mappingKey: string): string => createHash('sha256')
   .update(`${file}\0${statKey(stat)}\0${mappingKey}`).digest('hex')
+// Indexed summaries contain only media properties: mapping and connection revisions
+// are still checked separately and remain part of the externally issued write token.
+const indexKey = (file: string): string => createHash('sha256').update(file).digest('hex')
+const indexFingerprint = (track: OpenTrack): string => fingerprintOf(track.visiblePath, track.stat, 'local-track-index')
 const readFlags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
 const dirFlags = readFlags | constants.O_DIRECTORY
 
@@ -266,9 +341,17 @@ function verifyTrack(root: string, relative: string, track: OpenTrack): void {
 const lowerTags = (tags: TagMap | undefined): TagMap => Object.fromEntries(Object.entries(tags ?? {}).map(([key, value]) => [key.toLowerCase(), value]))
 const TAG_ALIASES: Partial<Record<TagField, string[]>> = {
   albumArtist: ['albumartist', 'album artist'], date: ['year'],
-  trackNumber: ['tracknumber'], discNumber: ['discnumber'],
+  trackNumber: ['tracknumber'], discNumber: ['discnumber'], trackTotal: ['totaltracks'], discTotal: ['totaldiscs'],
+  isrc: ['tsrc'], lyricist: ['text'], language: ['tlan'], copyright: ['tcop'], publisher: ['tpub'],
+  bpm: ['tbpm'], compilation: ['tcmp'],
+}
+// The MP3 muxer recognizes ID3 frame names. FLAC uses plain Vorbis comment keys.
+const MP3_NATIVE_KEYS: Partial<Record<TagField, string>> = {
+  isrc: 'TSRC', lyricist: 'TEXT', language: 'TLAN', publisher: 'TPUB', bpm: 'TBPM', compilation: 'TCMP',
 }
 const aliases = (field: TagField): string[] => [TAG_KEYS[field], ...TAG_ALIASES[field] ?? []]
+const tagValue = (source: TagMap, field: TagField): string | null =>
+  aliases(field).map(key => source[key]).find(value => typeof value === 'string' && value !== '') ?? null
 
 function asPositive(value: unknown): number | null {
   const parsed = typeof value === 'string' && value.trim() ? Number(value) : value
@@ -280,8 +363,14 @@ function summarize(probe: ProbeResult) {
   if (!probe.format || !audio) throw error('probe')
   const sourceTags = { ...lowerTags(audio.tags), ...lowerTags(probe.format.tags) }
   const tagEntries = FIELD_NAMES.map(field => {
-    const value = aliases(field).map(key => sourceTags[key]).find(value => typeof value === 'string' && value !== '') ?? null
-    return [field, field === 'trackNumber' || field === 'discNumber' ? asPositive(value?.split('/')[0]) : value]
+    const value = tagValue(sourceTags, field)
+    const pair = PAIRS.find(([, total]) => total === field)
+    if (pair) return [field, asPositive(value ?? tagValue(sourceTags, pair[0])?.split('/')[1])]
+    if (field === 'compilation') {
+      const flag = value?.trim().toLowerCase()
+      return [field, flag === '1' || flag === 'true' || flag === 'yes' ? 1 : flag === '0' || flag === 'false' || flag === 'no' ? 0 : null]
+    }
+    return [field, NUMERIC_FIELDS.has(field) ? asPositive(value?.split('/')[0]) : value]
   })
   const bitRate = asPositive(audio.bit_rate) ?? asPositive(probe.format.bit_rate)
   return {
@@ -292,12 +381,30 @@ function summarize(probe: ProbeResult) {
     sampleRate: asPositive(audio.sample_rate),
     channels: asPositive(audio.channels),
     bitDepth: asPositive(audio.bits_per_raw_sample) ?? asPositive(audio.bits_per_sample),
+    hasArtwork: probe.streams?.some(isArtwork) ?? false,
+    coverStream: coverForRead(probe),
   }
 }
 
 type Summary = ReturnType<typeof summarize>
 
-function writableType(file: string, parsed: Summary, stat: BigIntStats): WriteFormat | undefined {
+function asIndexSummary(value: unknown): Summary | undefined {
+  if (!row(value) || typeof value.hasArtwork !== 'boolean' || !(value.format === null || typeof value.format === 'string')) return
+  for (const field of [...FIELD_NAMES, ...AUDIO_PROPERTIES]) {
+    const item = value[field]
+    if (item === null) continue
+    const numeric = !Object.hasOwn(TAG_KEYS, field) || NUMERIC_FIELDS.has(field as TagField)
+    if (numeric ? typeof item !== 'number' || !Number.isFinite(item) : typeof item !== 'string') return
+  }
+  const cover = value.coverStream
+  if (cover !== null && (!row(cover) || typeof cover.index !== 'number' || !Number.isSafeInteger(cover.index) || cover.index < 0
+    || (cover.format !== 'jpeg' && cover.format !== 'png'))) return
+  // Pick only schema fields instead of spreading arbitrary persisted properties.
+  return Object.fromEntries([...FIELD_NAMES, ...AUDIO_PROPERTIES, 'format', 'hasArtwork', 'coverStream']
+    .map(key => [key, value[key]])) as Summary
+}
+
+function writableType(file: string, parsed: Pick<Summary, 'format'>, stat: BigIntStats): WriteFormat | undefined {
   const ext = path.extname(file).toLowerCase()
   if (stat.nlink === 1n && (stat.mode & 0o7000n) === 0n
     && ((ext === '.mp3' && parsed.format === 'mp3') || (ext === '.flac' && parsed.format === 'flac'))) return parsed.format
@@ -326,18 +433,19 @@ function synchsafe(buf: Buffer, offset: number): number {
   return value
 }
 
-function mp3Native(fd: number, tags: Tags): { version: number; opaque: string[] } {
+function mp3Native(fd: number, tags: Tags): { version: number; opaque: string[]; pictures: number } {
   const size = Number(fstatSync(fd, { bigint: true }).size)
   if ((size >= 128 && readExact(fd, 3, size - 128).toString() === 'TAG')
     || (size >= 32 && readExact(fd, 8, size - 32).toString() === 'APETAGEX')) throw error('preserve')
   const header = readExact(fd, 10, 0)
-  if (header.subarray(0, 3).toString() !== 'ID3') return { version: 4, opaque: [] }
+  if (header.subarray(0, 3).toString() !== 'ID3') return { version: 4, opaque: [], pictures: 0 }
   const version = header[3]
   if ((version !== 3 && version !== 4) || header[5] !== 0) throw error('preserve')
   const length = synchsafe(header, 6)
   if (length > MAX_NATIVE_TAG_BYTES || length + 10 > size) throw error('preserve')
   const payload = readExact(fd, length, 10)
   const opaque: string[] = []
+  let pictures = 0
   const singleText = new Set<string>()
   for (let offset = 0; offset < length && payload[offset];) {
     const id = payload.subarray(offset, offset + 4).toString('ascii')
@@ -345,6 +453,7 @@ function mp3Native(fd: number, tags: Tags): { version: number; opaque: string[] 
     const frameLength = version === 3 ? payload.readUInt32BE(offset + 4) : synchsafe(payload, offset + 4)
     const end = offset + 10 + frameLength
     if (!frameLength || end > length || payload.readUInt16BE(offset + 8)) throw error('preserve')
+    if (id === 'APIC') pictures++
     if (id.startsWith('T') && id !== 'TXXX') {
       if (singleText.has(id)) throw error('preserve')
       singleText.add(id)
@@ -354,12 +463,13 @@ function mp3Native(fd: number, tags: Tags): { version: number; opaque: string[] 
     }
     offset = end
   }
-  return { version, opaque: opaque.sort() }
+  return { version, opaque: opaque.sort(), pictures }
 }
 
-function checkFlacBlocks(fd: number): void {
+function checkFlacBlocks(fd: number): number {
   if (readExact(fd, 4, 0).toString() !== 'fLaC') throw error('preserve')
   let offset = 4
+  let pictures = 0
   let seenComments = false
   while (offset < MAX_NATIVE_TAG_BYTES) {
     const header = readExact(fd, 4, offset)
@@ -390,25 +500,44 @@ function checkFlacBlocks(fd: number): void {
         cursor += size
       }
     }
-    if (header[0] & 0x80) return
+    if (type === 6) pictures++
+    if (header[0] & 0x80) return pictures
     offset += length
   }
   throw error('preserve')
 }
 
-function tagsForWrite(probe: ProbeResult, tags: Tags): Map<string, string> {
+function tagsForWrite(probe: ProbeResult, tags: Tags, format: WriteFormat): Map<string, string> {
   const existing = lowerTags(probe.format?.tags)
   const result = new Map<string, string>()
-  for (const field of FIELD_NAMES) {
-    if (!Object.hasOwn(tags, field)) continue
-    for (const key of aliases(field)) if (key !== TAG_KEYS[field] && Object.hasOwn(existing, key)) result.set(key, '')
-    let value = tags[field] === null ? '' : String(tags[field])
-    if (value && (field === 'trackNumber' || field === 'discNumber')) {
-      const prior = aliases(field).map(key => existing[key]).find(value => typeof value === 'string' && value !== '')
-      const total = prior?.split('/')[1]
-      if (total) value += `/${total}`
+  function assign(field: TagField, value: string, key: string = TAG_KEYS[field]) {
+    for (const alias of aliases(field)) {
+      if (alias !== key.toLowerCase() && Object.hasOwn(existing, alias)) result.set(alias, '')
     }
-    result.set(TAG_KEYS[field], value)
+    result.set(key, value)
+  }
+  for (const field of FIELD_NAMES) {
+    if (!Object.hasOwn(tags, field) || NUMBER_PAIRS.has(field)) continue
+    assign(field, tags[field] === null ? '' : String(tags[field]), format === 'mp3' ? MP3_NATIVE_KEYS[field] : undefined)
+  }
+  for (const [numberField, totalField] of PAIRS) {
+    const numberEdited = Object.hasOwn(tags, numberField)
+    const totalEdited = Object.hasOwn(tags, totalField)
+    if (!numberEdited && !totalEdited) continue
+    const [oldNumber = '', oldEmbeddedTotal] = tagValue(existing, numberField)?.split('/') ?? []
+    const oldSeparateTotal = tagValue(existing, totalField)
+    const number = numberEdited ? tags[numberField] === null ? '' : String(tags[numberField]) : oldNumber
+    const nextTotal = tags[totalField] === null ? '' : String(tags[totalField])
+    if (!totalEdited) {
+      // Preserve the exact existing denominator and any independent total tag.
+      assign(numberField, oldEmbeddedTotal ? `${number || '0'}/${oldEmbeddedTotal}` : number)
+    } else if (format === 'mp3') {
+      if (oldSeparateTotal !== null) assign(totalField, '')
+      assign(numberField, nextTotal ? `${number || '0'}/${nextTotal}` : number)
+    } else {
+      if (numberEdited || oldEmbeddedTotal !== undefined) assign(numberField, number === '0' ? '' : number)
+      assign(totalField, nextTotal)
+    }
   }
   return result
 }
@@ -419,29 +548,69 @@ function orderedTags(tags: TagMap | undefined, ignoreFields: ReadonlySet<string>
     .sort(([a], [b]) => a.localeCompare(b))
 }
 
-function mediaShape(probe: ProbeResult) {
+function isArtwork(stream: ProbeStream): boolean {
+  return stream.codec_type === 'video' && stream.disposition?.attached_pic === 1
+}
+
+function coverForRead(probe: ProbeResult): { index: number; format: Cover['format'] } | null {
+  const streams = probe.streams ?? []
+  const candidates = streams.flatMap((s, index) => isArtwork(s) && s.width && s.height
+    && s.width <= MAX_COVER_DIMENSION && s.height <= MAX_COVER_DIMENSION && s.width > 0 && s.height > 0
+    && (s.codec_name === 'mjpeg' || s.codec_name === 'png')
+    ? [{ index, format: s.codec_name === 'mjpeg' ? 'jpeg' as const : 'png' as const }] : [])
+  return candidates.find(candidate => isFrontCover(streams[candidate.index])) ?? candidates[0] ?? null
+}
+
+const FRONT_COVER = 'Cover (front)'
+function isFrontCover(stream: ProbeStream): boolean {
+  return isArtwork(stream) && lowerTags(stream.tags).comment === FRONT_COVER
+}
+
+function coverStreams(source: ProbeResult) {
+  const streams = source.streams ?? []
+  const front = streams.map((stream, index) => isFrontCover(stream) ? index : -1).filter(index => index >= 0)
+  if (front.length > 1) throw error('preserve') // No unambiguous front picture to replace.
+  const inputIndex = front[0] ?? -1
+  const firstArtwork = streams.findIndex(isArtwork)
+  const outputIndex = firstArtwork === -1 ? streams.length : firstArtwork
+  const maps = streams.flatMap((_, index) => [
+    ...(index === firstArtwork ? ['-map', '1:v:0'] : []), ...(index === inputIndex ? [] : ['-map', `0:${index}`]),
+  ])
+  if (firstArtwork === -1) maps.push('-map', '1:v:0')
+  return { inputIndex, outputIndex, maps }
+}
+
+function mediaShape(probe: ProbeResult, omitIndex = -1) {
   return {
-    streams: probe.streams?.map(s => [s.codec_type, s.codec_name, s.sample_rate, s.channels, s.width, s.height,
-      s.extradata_hash, orderedTags(s.tags), Object.entries(s.disposition ?? {}).filter(([, value]) => value !== 0).sort()]),
+    streams: probe.streams?.filter((_, index) => index !== omitIndex)
+      .map(s => [s.codec_type, s.codec_name, s.sample_rate, s.channels, s.width, s.height,
+        s.extradata_hash, orderedTags(s.tags), Object.entries(s.disposition ?? {}).filter(([, value]) => value !== 0).sort()]),
     chapters: probe.chapters?.map(c => [c.start_time, c.end_time, orderedTags(c.tags)]) ?? [],
   }
 }
 
-function verifiedStage(source: ProbeResult, staged: ProbeResult, tags: Tags, assignments: Map<string, string>): Summary {
+function verifiedStage(source: ProbeResult, staged: ProbeResult, tags: Tags, assignments: Map<string, string>, cover?: ReturnType<typeof coverStreams>): Summary {
   const summary = summarize(staged)
-  const ignored = new Set(FIELD_NAMES.filter(field => Object.hasOwn(tags, field)).flatMap(field => [...aliases(field)]))
+  const ignored = new Set(FIELD_NAMES.filter(field => Object.hasOwn(tags, field)).flatMap(aliases))
+  const prior = summarize(source)
+  const stagedTags = lowerTags(staged.format?.tags)
+  for (const [number, total] of PAIRS) {
+    // An explicit total update may also change the paired frame/container value.
+    if (Object.hasOwn(tags, total)) {
+      for (const key of aliases(number)) if (assignments.has(TAG_KEYS[number])) ignored.add(key)
+      if (!Object.hasOwn(tags, number) && summary[number] !== prior[number]) throw error('preserve')
+    }
+    if (Object.hasOwn(tags, number) && !Object.hasOwn(tags, total) && summary[total] !== prior[total]) throw error('preserve')
+    for (const field of [number, total]) {
+      const assigned = assignments.get(TAG_KEYS[field])
+      if (assigned !== undefined && (tagValue(stagedTags, field) ?? '') !== assigned) throw error('preserve')
+    }
+  }
   if (staged.format?.format_name !== source.format?.format_name
-    || JSON.stringify(mediaShape(source)) !== JSON.stringify(mediaShape(staged))
+    || JSON.stringify(mediaShape(source, cover?.inputIndex)) !== JSON.stringify(mediaShape(staged, cover?.outputIndex))
     || JSON.stringify(orderedTags(source.format?.tags, ignored, true)) !== JSON.stringify(orderedTags(staged.format?.tags, ignored, true))) throw error('preserve')
   for (const field of FIELD_NAMES) {
-    if (!Object.hasOwn(tags, field)) continue
-    if (summary[field] !== tags[field]) throw error('preserve')
-    if (field === 'trackNumber' || field === 'discNumber') {
-      const assigned = assignments.get(TAG_KEYS[field])
-      const stagedTags = lowerTags(staged.format?.tags)
-      const actual = aliases(field).map(key => stagedTags[key]).find(Boolean)
-      if (assigned && actual !== assigned) throw error('preserve')
-    }
+    if (Object.hasOwn(tags, field) && summary[field] !== tags[field]) throw error('preserve')
   }
   return summary
 }
@@ -451,6 +620,7 @@ export interface LocalTrackDependencies {
   getSongPath(id: string): Promise<{ path?: string } | null>
   dataRoot: string
   runMedia?: MediaRunner
+  index?: LocalTrackIndex
 }
 
 function mappingKey({ mappings, revision }: MappingSnapshot): string {
@@ -459,9 +629,18 @@ function mappingKey({ mappings, revision }: MappingSnapshot): string {
 
 type LocatedTrack = { key: string; root: string; relative: string; track: OpenTrack }
 type IdentifiedMetadata = LocalTrackMetadata & { id: string }
+type PatchResult = LocalTrackMetadata & { artworkWritten?: true }
+
+function removeOwnedStage(filename: string, fd: number): void {
+  try {
+    if (identify(lstatSync(filename, { bigint: true })) === identify(fstatSync(fd, { bigint: true }))) unlinkSync(filename)
+  } catch { /* never remove other files if the staging entry was replaced */ }
+}
 
 export class LocalTrackService {
   private readonly cache = new Map<string, { fingerprint: string; expires: number; summary: Summary }>()
+  private readonly probes = new Map<string, Promise<{ raw: ProbeResult; summary: Summary }>>()
+  private readonly recentProbes = new Map<string, { expires: number; raw: ProbeResult }>()
   private readonly writes = new Set<string>()
   private readonly runMedia: MediaRunner
 
@@ -473,9 +652,13 @@ export class LocalTrackService {
     if (mappingKey(this.deps.getMappings()) !== key) throw error('conflict')
   }
 
-  private validateRoot(root: string): void {
+  private relativeRoot(root: string): string {
     const relative = path.relative(this.deps.dataRoot, root)
     if (!path.isAbsolute(root) || !relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) throw error('path')
+    return relative
+  }
+
+  private validateRoot(root: string, relative = this.relativeRoot(root)): void {
     let directory = this.deps.dataRoot
     if (!lstatSync(directory).isDirectory()) throw error('path')
     for (const component of relative.split(path.sep)) {
@@ -490,18 +673,21 @@ export class LocalTrackService {
     return { snapshot, key: mappingKey(snapshot) }
   }
 
-  private locatePath(songPath: string, { snapshot, key } = this.mappingSnapshot()): LocatedTrack {
+  private locatePath(songPath: string, { snapshot, key } = this.mappingSnapshot(), onAttempt?: (filename: string) => void): LocatedTrack {
     const { root, relative } = selectMapping(snapshot.mappings, songPath)
-    try { this.validateRoot(root) } catch { throw error('path') }
+    const relativeRoot = this.relativeRoot(root)
+    // Report the configured candidate, not a resolved symlink or a tool's error output.
+    onAttempt?.(path.join(root, relative))
+    try { this.validateRoot(root, relativeRoot) } catch { throw error('path') }
     return { key, root, relative, track: openTrack(root, relative) }
   }
 
-  private async locate(id: string): Promise<LocatedTrack> {
+  private async locate(id: string, onAttempt?: (filename: string) => void): Promise<LocatedTrack> {
     const mapping = this.mappingSnapshot()
     const song = await this.deps.getSongPath(id)
     this.ensureMappings(mapping.key)
     if (!song) throw error('notFound')
-    return this.locatePath(song.path ?? '', mapping)
+    return this.locatePath(song.path ?? '', mapping, onAttempt)
   }
 
   private verify(loc: LocatedTrack) {
@@ -518,42 +704,86 @@ export class LocalTrackService {
     try { return JSON.parse(output) as ProbeResult } catch { throw error('probe') }
   }
 
-  private remember(file: string, fingerprint: string, summary: Summary): void {
-    this.cache.delete(file)
-    this.cache.set(file, { fingerprint, summary, expires: Date.now() + CACHE_TTL_MS })
-    if (this.cache.size > CACHE_SIZE) this.cache.delete(this.cache.keys().next().value!)
+  private async streamHashes(fd: number, count: number): Promise<string[]> {
+    const output = await this.runMedia('ffmpeg', [
+      '-v', 'error', '-xerror', '-nostdin', ...INPUT_OPTIONS, '-i', FD_INPUT,
+      '-map', '0', '-c', 'copy', '-f', 'streamhash', '-hash', 'sha256', '-',
+    ], [fd])
+    const lines = output.trim().split('\n')
+    if (lines.length !== count) throw error('preserve')
+    return lines.map((line, index) => {
+      const parts = /^(\d+),[a-z],SHA256=([0-9a-f]{64})$/u.exec(line)
+      if (!parts || Number(parts[1]) !== index) throw error('preserve')
+      return parts[2]
+    })
   }
 
-  private result(loc: LocatedTrack, stat: BigIntStats, fingerprint: string, summary: Summary): LocalTrackMetadata {
+  private remember(track: OpenTrack, fingerprint: string, summary: Summary, raw: ProbeResult): void {
+    this.cache.delete(track.visiblePath)
+    this.cache.set(track.visiblePath, { fingerprint, summary, expires: Date.now() + CACHE_TTL_MS })
+    if (this.cache.size > CACHE_SIZE) this.cache.delete(this.cache.keys().next().value!)
+    this.recentProbes.delete(fingerprint)
+    this.recentProbes.set(fingerprint, { raw, expires: Date.now() + CACHE_TTL_MS })
+    // Full FFprobe output is kept only in a smaller, ephemeral write-verification cache.
+    if (this.recentProbes.size > 8) this.recentProbes.delete(this.recentProbes.keys().next().value!)
+    try { this.deps.index?.put(indexKey(track.visiblePath), indexFingerprint(track), summary) } catch { /* loss of cache must not fail reads or a completed write */ }
+  }
+
+  private result(loc: LocatedTrack, stat: BigIntStats, fingerprint: string, { coverStream: _coverStream, ...summary }: Summary): LocalTrackMetadata {
     const { relative, track } = loc
     const localDisplayPath = path.relative(this.deps.dataRoot, track.visiblePath).split(path.sep).join('/')
-    return { path: relative, localDisplayPath, size: Number(stat.size), fingerprint, editable: !!writableType(relative, summary, stat), ...summary }
+    const writable = writableType(relative, summary, stat)
+    return { path: relative, localDisplayPath, fileName: path.basename(relative), size: Number(stat.size), fingerprint,
+      editable: !!writable, capabilities: trackCapabilities(summary.format, writable), ...summary }
   }
 
-  async read(id: string): Promise<IdentifiedMetadata> {
-    return { id, ...await this.readLocated(await this.locate(id)) }
+  async read(id: string, onAttempt?: (filename: string) => void): Promise<IdentifiedMetadata> {
+    return { id, ...await this.readLocated(await this.locate(id, onAttempt)) }
+  }
+
+  private locateClient(body: unknown): LocatedTrack {
+    if (!row(body) || Object.keys(body).some(key => key !== 'path')) throw error('invalid')
+    // The configured mapping is the trust boundary; this does not query the Navidrome catalog.
+    return this.locatePath(parseClientPath(body.path))
   }
 
   async readByPath(body: unknown): Promise<LocalTrackMetadata> {
-    if (!row(body) || Object.keys(body).some(key => key !== 'path')) throw error('invalid')
-    // The configured mapping is the trust boundary; this does not query the Navidrome catalog.
-    return this.readLocated(this.locatePath(parseClientPath(body.path)))
+    return this.readLocated(this.locateClient(body))
+  }
+
+  private async readSummary(loc: LocatedTrack, fingerprint: string): Promise<Summary> {
+    const { track } = loc
+    this.verify(loc)
+    const cached = this.cache.get(track.visiblePath)
+    if (cached?.fingerprint === fingerprint && cached.expires > Date.now()) {
+      this.cache.delete(track.visiblePath)
+      this.cache.set(track.visiblePath, cached)
+      return cached.summary
+    }
+    try {
+      const summary = asIndexSummary(this.deps.index?.get(indexKey(track.visiblePath), indexFingerprint(track)))
+      if (summary) return summary
+    } catch { /* a missing/locked/corrupt index behaves like a cache miss */ }
+    let probe = this.probes.get(fingerprint)
+    const created = !probe
+    if (!probe) {
+      // The creator retains its fd until the shared probe settles. Every caller validates its own fd.
+      probe = this.probe(track.sourceFd).then(raw => ({ raw, summary: summarize(raw) }))
+        .finally(() => { this.probes.delete(fingerprint) })
+      this.probes.set(fingerprint, probe)
+    }
+    const { raw, summary } = await probe
+    this.verify(loc)
+    if (created) this.remember(track, fingerprint, summary, raw)
+    return summary
   }
 
   private async readLocated(loc: LocatedTrack): Promise<LocalTrackMetadata> {
     const { track } = loc
     try {
-      this.verify(loc)
       const fingerprint = fingerprintOf(track.visiblePath, track.stat, loc.key)
-      const cached = this.cache.get(track.visiblePath)
-      if (cached?.fingerprint === fingerprint && cached.expires > Date.now()) {
-        this.cache.delete(track.visiblePath)
-        this.cache.set(track.visiblePath, cached)
-        return this.result(loc, track.stat, fingerprint, cached.summary)
-      }
-      const summary = summarize(await this.probe(track.sourceFd))
+      const summary = await this.readSummary(loc, fingerprint)
       this.verify(loc)
-      this.remember(track.visiblePath, fingerprint, summary)
       return this.result(loc, track.stat, fingerprint, summary)
     } finally {
       closeSync(track.sourceFd)
@@ -561,49 +791,119 @@ export class LocalTrackService {
     }
   }
 
-  async update(id: string, body: unknown): Promise<IdentifiedMetadata> {
-    const patch = parsePatch(body)
-    return { id, ...await this.updateLocated(await this.locate(id), patch) }
+  async readCover(id: string): Promise<{ mimeType: typeof COVER_MIME_TYPES[number]; bytes: Buffer }> {
+    return this.readCoverLocated(await this.locate(id))
   }
 
-  async updateByPath(body: unknown): Promise<LocalTrackMetadata> {
+  async readCoverByPath(body: unknown): ReturnType<LocalTrackService['readCover']> {
+    return this.readCoverLocated(this.locateClient(body))
+  }
+
+  private async readCoverLocated(loc: LocatedTrack): ReturnType<LocalTrackService['readCover']> {
+    const { track } = loc
+    try {
+      const summary = await this.readSummary(loc, fingerprintOf(track.visiblePath, track.stat, loc.key))
+      this.verify(loc)
+      const cover = summary.coverStream
+      if (!cover || !trackCapabilities(summary.format).cover.read) throw error('coverUnavailable')
+      const bytes = await runMediaBytes('ffmpeg', [
+        '-v', 'error', '-nostdin', ...INPUT_OPTIONS, '-i', FD_INPUT,
+        '-map', `0:${cover.index}`, '-frames:v', '1', '-c:v', 'copy', '-f', 'image2pipe', 'pipe:1',
+      ], [track.sourceFd], MAX_COVER_BYTES, true)
+      try { await validateCover({ ...cover, bytes }) } catch (err) {
+        if (err instanceof LocalTrackError && err.code === 'invalid_cover') throw error('coverUnavailable')
+        throw err
+      }
+      this.verify(loc)
+      return { mimeType: cover.format === 'jpeg' ? 'image/jpeg' : 'image/png', bytes }
+    } finally {
+      closeSync(track.sourceFd)
+      closeSync(track.directoryFd)
+    }
+  }
+
+  async update(id: string, body: unknown): Promise<PatchResult & { id: string }> {
+    const patch = parsePatch(body)
+    const metadata = await this.updateLocated(await this.locate(id), patch)
+    return patch.cover ? { id, ...metadata, artworkWritten: true } : { id, ...metadata }
+  }
+
+  async updateByPath(body: unknown): Promise<PatchResult> {
     if (!row(body)) throw error('invalid')
     const { path: value, ...fields } = body
     const songPath = parseClientPath(value)
     const patch = parsePatch(fields)
-    return this.updateLocated(this.locatePath(songPath), patch)
+    const metadata = await this.updateLocated(this.locatePath(songPath), patch)
+    return patch.cover ? { ...metadata, artworkWritten: true } : metadata
   }
 
-  private async updateLocated(loc: LocatedTrack, { fingerprint, tags }: TrackPatch): Promise<LocalTrackMetadata> {
+  private async updateLocated(loc: LocatedTrack, { fingerprint, tags, cover }: TrackPatch): Promise<LocalTrackMetadata> {
     const { track, relative } = loc
     const lockKey = identify(track.stat)
     let locked = false
     let stagedPath: string | undefined
     let stagedFd: number | undefined
+    let coverPath: string | undefined
+    let coverFd: number | undefined
     try {
       if (this.writes.has(lockKey) || fingerprint !== fingerprintOf(track.visiblePath, track.stat, loc.key)) throw error('conflict')
       this.writes.add(lockKey)
       locked = true
       this.verify(loc)
-      const source = await this.probe(track.sourceFd)
+      const recent = this.recentProbes.get(fingerprint)
+      const source = recent && recent.expires > Date.now() ? recent.raw : await this.probe(track.sourceFd)
       const format = writableType(relative, summarize(source), track.stat)
       if (!format) throw error('uneditable')
       this.verify(loc)
       const native = format === 'mp3' ? mp3Native(track.sourceFd, tags) : undefined
-      if (format === 'flac') checkFlacBlocks(track.sourceFd)
+      const nativePictures = native?.pictures ?? checkFlacBlocks(track.sourceFd)
+      if (nativePictures !== (source.streams ?? []).filter(isArtwork).length) throw error('preserve')
+
+      const artwork = cover ? coverStreams(source) : undefined
+      const dimensions = cover ? await validateCover(cover) : undefined
+      const sourceHashes = artwork ? await this.streamHashes(track.sourceFd, source.streams?.length ?? 0) : undefined
+      this.verify(loc)
+      if (cover) {
+        coverPath = path.join(track.parentPath, `.music-hub-cover-${randomUUID()}.tmp`)
+        coverFd = openSync(coverPath, stageFlags, 0o600)
+        // FFmpeg receives only the open descriptor, not a user-provided path or URL.
+        unlinkSync(coverPath)
+        coverPath = undefined
+        for (let offset = 0; offset < cover.bytes.length;) {
+          const written = writeSync(coverFd, cover.bytes, offset, cover.bytes.length - offset, offset)
+          if (written <= 0) throw error('io')
+          offset += written
+        }
+      }
 
       stagedPath = path.join(track.parentPath, `.music-hub-${randomUUID()}.tmp`)
-      stagedFd = openSync(stagedPath, constants.O_CREAT | constants.O_EXCL | constants.O_RDWR | constants.O_NOFOLLOW, 0o600)
-      const assignments = tagsForWrite(source, tags)
+      stagedFd = openSync(stagedPath, stageFlags, 0o600)
+      const assignments = tagsForWrite(source, tags, format)
       const metadata = [...assignments].flatMap(([key, value]) => ['-metadata', `${key}=${value}`])
+      const imageInput = cover ? [ '-protocol_whitelist', 'file', '-f', `${cover.format}_pipe`, '-i', FD_COVER ] : []
+      const imageTags = artwork ? [ `-metadata:s:${artwork.outputIndex}`, `comment=${FRONT_COVER}`, `-disposition:${artwork.outputIndex}`, 'attached_pic' ] : []
       await this.runMedia('ffmpeg', [
-        '-v', 'error', '-nostdin', '-y', ...INPUT_OPTIONS, '-i', FD_INPUT,
-        '-map', '0', '-map_metadata', '0', '-map_chapters', '0', '-c', 'copy',
-        ...metadata, ...(native ? ['-id3v2_version', String(native.version)] : []), '-f', format, FD_OUTPUT,
-      ], [track.sourceFd, stagedFd])
-      const summary = verifiedStage(source, await this.probe(stagedFd), tags, assignments)
-      if (native && JSON.stringify(native.opaque) !== JSON.stringify(mp3Native(stagedFd, tags).opaque)) throw error('preserve')
-      if (format === 'flac') checkFlacBlocks(stagedFd)
+        '-v', 'error', '-nostdin', '-y', ...INPUT_OPTIONS, '-i', FD_INPUT, ...imageInput,
+        ...artwork?.maps ?? ['-map', '0'], '-map_metadata', '0', '-map_chapters', '0', '-c', 'copy',
+        ...metadata, ...imageTags, ...(native ? ['-id3v2_version', String(native.version)] : []), '-f', format, FD_OUTPUT,
+      ], [track.sourceFd, stagedFd, ...(coverFd === undefined ? [] : [coverFd])])
+      const staged = await this.probe(stagedFd)
+      const summary = verifiedStage(source, staged, tags, assignments, artwork)
+      if (cover && artwork && dimensions && sourceHashes) {
+        const streams = staged.streams ?? []
+        const picture = streams[artwork.outputIndex]
+        if (!picture || !isFrontCover(picture) || streams.filter(isFrontCover).length !== 1
+          || picture.codec_name !== (cover.format === 'jpeg' ? 'mjpeg' : 'png')
+          || picture.width !== dimensions.width || picture.height !== dimensions.height) throw error('preserve')
+        const stagedHashes = await this.streamHashes(stagedFd, streams.length)
+        const expected = createHash('sha256').update(cover.bytes).digest('hex')
+        if (stagedHashes[artwork.outputIndex] !== expected
+          || sourceHashes.filter((_, index) => index !== artwork.inputIndex).join() !== stagedHashes.filter((_, index) => index !== artwork.outputIndex).join()) throw error('preserve')
+      }
+      const stagedNative = native ? mp3Native(stagedFd, tags) : undefined
+      if (native && JSON.stringify(native.opaque) !== JSON.stringify(stagedNative?.opaque)) throw error('preserve')
+      const stagedPictureCount = stagedNative?.pictures ?? checkFlacBlocks(stagedFd)
+      if (stagedPictureCount !== (staged.streams ?? []).filter(isArtwork).length) throw error('preserve')
       const stagedStat = fstatSync(stagedFd, { bigint: true })
       if (stagedStat.uid !== track.stat.uid || stagedStat.gid !== track.stat.gid) {
         fchownSync(stagedFd, Number(track.stat.uid), Number(track.stat.gid))
@@ -617,18 +917,21 @@ export class LocalTrackService {
       stagedPath = undefined
       const newStat = fstatSync(stagedFd, { bigint: true })
       const newFingerprint = fingerprintOf(track.visiblePath, newStat, loc.key)
-      this.remember(track.visiblePath, newFingerprint, summary)
+      this.recentProbes.delete(fingerprint)
+      this.remember({ ...track, stat: newStat }, newFingerprint, summary, staged)
       return this.result(loc, newStat, newFingerprint, summary)
     } catch (err) {
       if (err instanceof LocalTrackError) throw err
       throw error('io')
     } finally {
-      if (stagedPath && stagedFd !== undefined) {
-        try {
-          if (identify(lstatSync(stagedPath, { bigint: true })) === identify(fstatSync(stagedFd, { bigint: true }))) unlinkSync(stagedPath)
-        } catch { /* never remove other files if the staging entry was replaced */ }
+      if (coverFd !== undefined) {
+        if (coverPath) removeOwnedStage(coverPath, coverFd)
+        closeSync(coverFd)
       }
-      if (stagedFd !== undefined) closeSync(stagedFd)
+      if (stagedFd !== undefined) {
+        if (stagedPath) removeOwnedStage(stagedPath, stagedFd)
+        closeSync(stagedFd)
+      }
       if (locked) this.writes.delete(lockKey)
       closeSync(track.sourceFd)
       closeSync(track.directoryFd)

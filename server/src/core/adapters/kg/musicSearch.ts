@@ -3,7 +3,7 @@
  * 结构与上游保持对齐，便于跟随上游修复
  */
 import { httpFetch } from '../http.js'
-import { decodeName, formatPlayTime, sizeFormate, type MusicInfo, type MusicQualityType, type SearchResult } from '../common.js'
+import { decodeName, formatPlayTime, releaseDate, sizeFormate, type MusicInfo, type MusicQualityType, type SearchResult } from '../common.js'
 
 /** 上游 kg/utils formatSingerName 简化版（数组对象取 name 字段拼接） */
 function formatSingerName(singers: unknown, nameKey = 'name'): string {
@@ -24,6 +24,7 @@ interface KgRawItem {
   SingerName?: string
   AlbumName: string
   AlbumID: string | number
+  PublishDate?: string
   Duration: number
   FileSize: number
   HQFileSize: number
@@ -66,7 +67,9 @@ export default {
       types.push({ type: 'flac24bit', size })
       _types.flac24bit = { size, hash: rawData.ResFileHash } as never
     }
+    const date = releaseDate(rawData.PublishDate)
     return {
+      ...(date ? { date } : {}),
       singer: decodeName(rawData.Singers ? formatSingerName(rawData.Singers) : (rawData.SingerName ?? '')),
       name: decodeName(rawData.SongName),
       albumName: decodeName(rawData.AlbumName),

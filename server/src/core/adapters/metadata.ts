@@ -28,7 +28,7 @@ export interface LyricResult {
 }
 
 /** 取歌词（best-effort，失败返回 null 不抛） */
-export async function fetchLyric(platform: string, musicInfo: MusicInfo): Promise<LyricResult | null> {
+export async function fetchLyric(platform: string, musicInfo: MusicInfo, { candidateOnly = false } = {}): Promise<LyricResult | null> {
   try {
     switch (platform) {
       case 'kw':
@@ -40,7 +40,7 @@ export async function fetchLyric(platform: string, musicInfo: MusicInfo): Promis
       case 'wy':
         return await getWyLyric(musicInfo.songmid)
       case 'mg':
-        return await getMgLyric(musicInfo)
+        return await getMgLyric(musicInfo, { candidateOnly })
       default:
         return null
     }

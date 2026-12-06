@@ -606,13 +606,16 @@ table.card th { color: #666; font-weight: 600; }
 .lib-song-card .lib-song-cover-ph { width: 100%; height: 100%; border-radius: 0; display: flex; align-items: center; justify-content: center; font-size: 2rem; opacity: .5; }
 .lib-song-card .lib-song-info { padding: .6rem .7rem; flex: 1; }
 .lib-song-card .lib-song-meta { display: flex; align-items: center; gap: .5rem; margin-top: .3rem; }
-.lib-song-card .lib-song-act { display: flex; align-items: center; gap: .4rem; padding: 0 .7rem .7rem; }
-.lib-song-card .lib-song-act .lib-song-play { flex: 1; }
-.lib-song-card .lib-song-queue, .lib-song-card .lib-song-star, .lib-song-card .lib-song-remove {
-  flex-shrink: 0; padding: .35rem; border: 1px solid var(--border, #ddd); border-radius: 6px;
-  background: var(--card-bg, #fff); color: inherit; cursor: pointer; display: flex; align-items: center; justify-content: center;
+.lib-song-card .lib-song-act { display: flex; align-items: center; gap: 3px; padding: 0 .5rem .5rem; }
+.lib-song-card .lib-song-act > button {
+  flex: 1 1 0; min-width: 0; max-width: 36px; height: 30px; padding: 0;
+  border: 1px solid var(--border); border-radius: 7px; background: var(--card); color: var(--text-muted);
+  cursor: pointer; display: grid; place-items: center;
 }
-.lib-song-card .lib-song-star.starred { color: var(--err, #e0245e); }
+.lib-song-card .lib-song-act > button:hover { background: var(--hover); color: var(--text); }
+.lib-song-act > button svg { width: 16px; height: 16px; max-width: 100%; }
+.lib-song-card .lib-song-act > .lib-song-play { background: var(--hover); color: var(--text); }
+.lib-song-card .lib-song-act > .lib-song-star.starred { color: var(--text); }
 
 /* 歌单详情页：单曲用紧凑行式（覆盖大卡片，恢复小封面横排） */
 .lib-songs-compact { display: block; }
@@ -628,8 +631,12 @@ table.card th { color: #666; font-weight: 600; }
 .lib-songs-compact .lib-song-card .lib-song-title { font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .lib-songs-compact .lib-song-card .lib-song-artist { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
 .lib-songs-compact .lib-song-card .lib-song-meta { margin-top: 0; }
-.lib-songs-compact .lib-song-card .lib-song-act { padding: 0; gap: 6px; }
-.lib-songs-compact .lib-song-card .lib-song-act .lib-song-play { flex: 0 0 auto; }
+.lib-songs-compact .lib-song-card .lib-song-act { padding: 0; gap: 3px; }
+.lib-songs-compact .lib-song-card .lib-song-act > button { flex: 0 0 28px; }
+@media (max-width: 440px) {
+  .lib-songs-compact .lib-song-card { display: grid; grid-template-columns: 40px minmax(0,1fr); gap: 6px 10px; }
+  .lib-songs-compact .lib-song-card .lib-song-act { grid-column: 1 / -1; }
+}
 
 /* ---------- 首页推荐榜单（纵向排列，复用曲库歌曲大卡片） ---------- */
 .home-recommend { display: block; }
@@ -729,7 +736,11 @@ table.card th { color: #666; font-weight: 600; }
 /* Task details follow the download and organization stages, not provider badges. */
 #view-tasks .page-head { align-items: baseline; margin-bottom: 14px; }
 #tasks-summary { color: var(--text-muted); font-size: 13px; }
-#tasks-list .task-card-list { display: grid; gap: 12px; }
+#tasks-list { container-type: inline-size; }
+#tasks-list .task-card-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+@container (min-width: 670px) {
+  #tasks-list .task-card-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 #tasks-list .task-item { display: grid; gap: 10px; border: 1px solid var(--border); border-radius: 14px; background: var(--card); padding: 16px; color: var(--text); }
 .task-item-head, .task-stages, .task-meter, .task-item-actions { display: flex; align-items: center; gap: 10px; }
 .task-art { width: 46px; height: 46px; flex: none; display: grid; place-items: center; border-radius: 9px; background: var(--hover); color: var(--text-muted); font-size: 21px; }

@@ -49,7 +49,7 @@ function progressUI() {
   let homeLoads = 0
   const responses: any[] = []
   const source = readFileSync(new URL('../../web/app.js', import.meta.url), 'utf8')
-  const code = source.split('// ---------- 顶部条：曲库状态 + 个人中心 ----------')[1].split('function refreshLibraryTop()')[0]
+  const code = source.split('// ---------- 侧栏：曲库状态 + 个人中心 ----------')[1].split('async function refreshLibrary(')[0]
   const headings = source.slice(source.indexOf('const sectionHeadings'), source.indexOf('const searchPanes'))
     + source.slice(source.indexOf('function renderSectionHeading'), source.indexOf('function updateTopSearch'))
   const context = vm.createContext({ $, currentSection: 'home', document: { createTextNode: (s: string) => s }, fetchJSON: async () => responses.shift(), loadHome: () => { homeLoads++ } })
@@ -57,19 +57,20 @@ function progressUI() {
   return { $, responses, run: (s: string) => vm.runInContext(s, context), homeLoads: () => homeLoads }
 }
 
-test('top shows real progress and automatically refreshes recommendations after sync', async () => {
+test('sidebar shows real progress and automatically refreshes recommendations after sync', async () => {
   const ui = progressUI()
   ui.responses.push({ connected: true, libraryLoading: true, librarySize: 0, libraryProgress: { phase: 'songs', processedArtists: 140, totalArtists: 334, songsRead: 390 } })
-  assert.equal(await ui.run('checkTopStatus()'), true)
-  assert.match(ui.$('#status-indicator').textContent, /同步中.*140\/334（41%）· 已读取 390 首/)
+  assert.equal(await ui.run('checkLibraryStatus()'), true)
+  assert.match(ui.$('#library-status-state').textContent, /同步中/)
+  assert.match(ui.$('#library-status-detail').textContent, /140\/334（41%）· 已读取 390 首/)
   ui.responses.push({ connected: true, libraryLoading: false, librarySize: 900 })
-  assert.equal(await ui.run('checkTopStatus()'), false)
+  assert.equal(await ui.run('checkLibraryStatus()'), false)
   assert.equal(ui.$('#section-eyebrow').textContent, 'YOUR PERSONAL LIBRARY')
   assert.equal(ui.$('#section-title').textContent, '我的音乐')
   assert.match(ui.$('#section-description').textContent, /^900 首音乐 · /)
   assert.equal(ui.homeLoads(), 1)
   ui.responses.push({ connected: true, libraryLoading: false, librarySize: 900 })
-  await ui.run('checkTopStatus()')
+  await ui.run('checkLibraryStatus()')
   assert.equal(ui.homeLoads(), 1)
 })
 
@@ -80,7 +81,12 @@ test('top status describes scan and discovery phases without inventing progress'
   assert.doesNotMatch(ui.run('libraryProgressText({phase:"songs"})'), /%/)
 })
 
-test('homepage no longer renders a sync banner', () => {
+test('sidebar owns library status and refresh while page heading owns search', () => {
   const html = readFileSync(new URL('../../web/index.html', import.meta.url), 'utf8')
-  assert.doesNotMatch(html, /home-library-sync|home-sync-progress/)
+  const footer = html.match(/<footer class="sidebar-footer">[\s\S]*?<\/footer>/)?.[0] ?? ''
+  for (const id of ['status-indicator', 'sidebar-library-refresh', 'sidebar-library-scan', 'theme-toggle', 'profile-btn']) {
+    assert.ok(footer.includes(`id="${id}"`), `missing sidebar control ${id}`)
+  }
+  assert.match(html, /<header class="section-heading">[\s\S]*?id="top-search"[\s\S]*?<\/header>/)
+  assert.doesNotMatch(html, /class="topbar"|id="(?:lib-refresh|lib-scan|library-status)"|home-library-sync|home-sync-progress/)
 })

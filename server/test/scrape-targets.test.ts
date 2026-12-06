@@ -179,6 +179,13 @@ test('named organize target and library mapping settings, submission, and persis
     const options = (await app.inject({ url: `${client}/download-options`, headers: apiHeaders })).json()
     assert.equal(options.download.path, 'downloads')
     assert.equal(options.scrape.defaultTarget.id, 'new')
+    assert.deepEqual(options.scrape.libraryMappings, [])
+    const previousMappings = config.scrape.libraryMappings
+    try {
+      config.scrape.libraryMappings = [{ remoteDir: '/nav/music', localDir: path.join(dataDir, 'library') }]
+      const configured = await app.inject({ url: `${client}/download-options`, headers: apiHeaders })
+      assert.deepEqual(configured.json().scrape.libraryMappings, [{ remoteDir: '/nav/music', localDir: 'library' }])
+    } finally { config.scrape.libraryMappings = previousMappings }
     assert.deepEqual(options.scrape.targets.map((target: { id: string }) => target.id), ['archive', 'new'])
     assert.doesNotMatch(JSON.stringify(options), /test-only-api-key|music-hub-targets-/)
     assert.ok(Array.isArray((await app.inject({ url: `${client}/sources`, headers: apiHeaders })).json().sources))
@@ -195,6 +202,15 @@ test('named organize target and library mapping settings, submission, and persis
         assert.equal(taskStore.get(id)?.requested_quality, '320k')
         assert.deepEqual(persisted(id), autoOnDownload ? { id: 'new', dir: path.join(dataDir, 'new') } : null)
       }
+      const batch = { method: 'POST' as const, url: `${client}/download/batch`, payload: { items: [track, { ...track, platform: 'invalid' }], scrapeTargetId: '' } }
+      assert.equal((await app.inject({ ...batch, headers })).statusCode, 401)
+      const response = await app.inject({ ...batch, headers: apiHeaders })
+      assert.equal(response.statusCode, 201)
+      const { accepted, rejected } = response.json()
+      assert.deepEqual(accepted.map((item: { index: number }) => item.index), [0])
+      assert.deepEqual(rejected.map((item: { index: number }) => item.index), [1])
+      assert.equal(taskStore.get(accepted[0].id)?.requested_quality, '320k')
+      assert.equal(persisted(accepted[0].id), null)
     } finally {
       config.scrape.autoOnDownload = auto
       config.download.defaultQuality = defaultQuality
