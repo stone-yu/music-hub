@@ -32,7 +32,43 @@ const CLIENT_NAME = 'navidrome-ai-playlist'
 const API_VERSION = '1.16.1'
 
 export type NavidromeConnection = Pick<typeof config.navidrome, 'url' | 'user' | 'password'>
-export type NavidromeSongDetail = NavidromeSong & { path?: string }
+export type NavidromeSongDetail = NavidromeSong & {
+  path?: string
+  year?: number
+  size?: number
+  bitRate?: number
+  channels?: number
+}
+
+export type NavidromeLyrics =
+  | { synced: boolean; lines: { start: number; value: string }[] }
+  | { lrc: string }
+
+const MAX_LYRIC_LINES = 4_000
+const MAX_LYRIC_CHARS = 262_144
+
+function structuredLyrics(value: unknown): NavidromeLyrics | null {
+  if (!Array.isArray(value)) return null
+  for (const item of value) {
+    if (!Array.isArray(item?.line)) continue
+    const lines: { start: number; value: string }[] = []
+    let remaining = MAX_LYRIC_CHARS
+    for (const line of item.line.slice(0, MAX_LYRIC_LINES)) {
+      const text = typeof line?.value === 'string' ? line.value.trim() : ''
+      if (!text) continue
+      if (text.length > remaining) break
+      remaining -= text.length
+      const rawStart = line.start
+      const start = typeof rawStart === 'string' && /^[+-]?\d+$/.test(rawStart) ? Number(rawStart) : rawStart
+      lines.push({ start: Number.isSafeInteger(start) && start > 0 ? start : 0, value: text })
+    }
+    if (!lines.length) continue
+    const synced = item.synced === true
+    if (synced) lines.sort((a, b) => a.start - b.start)
+    return { synced, lines }
+  }
+  return null
+}
 
 /** Allow LAN/Docker hosts and reverse proxy prefixes, not credentials or query strings in the URL. */
 export function normalizeNavidromeUrl(value: string): string | null {
@@ -50,9 +86,9 @@ export function normalizeNavidromeUrl(value: string): string | null {
 function toSong(s: any): NavidromeSong {
   return {
     id: String(s.id ?? ''),
-    title: s.title ?? '',
-    artist: s.artist ?? '',
-    album: s.album ?? '',
+    title: typeof s.title === 'string' ? s.title : '',
+    artist: typeof s.artist === 'string' ? s.artist : '',
+    album: typeof s.album === 'string' ? s.album : '',
     coverArt: String(s.coverArt ?? '') || undefined,
     duration: typeof s.duration === 'number' ? s.duration : undefined,
     suffix: typeof s.suffix === 'string' ? s.suffix : undefined,
@@ -155,12 +191,33 @@ export class NavidromeClient {
     return this.get('getAlbum', { id: albumId })
   }
 
-  /** Retrieve the path only for server-side operations on a known song ID. */
+  /** Expose only known metadata fields, never the upstream envelope. */
   async getSong(songId: string): Promise<NavidromeSongDetail | null> {
     const r = await this.get('getSong', { id: songId })
     const s = r?.song
     if (!s || String(s.id ?? '') !== songId) return null
-    return { ...toSong(s), path: typeof s.path === 'string' ? s.path : undefined }
+    return {
+      ...toSong(s),
+      path: typeof s.path === 'string' ? s.path : undefined,
+      year: typeof s.year === 'number' ? s.year : undefined,
+      size: typeof s.size === 'number' ? s.size : undefined,
+      bitRate: typeof s.bitRate === 'number' ? s.bitRate : undefined,
+      channels: typeof s.channels === 'number' ? s.channels : undefined,
+    }
+  }
+
+  async getSongLyrics(songId: string, cachedSong?: NavidromeSong): Promise<NavidromeLyrics | null> {
+    const data = await this.get('getLyricsBySongId', { id: songId })
+    const structured = structuredLyrics(data?.lyricsList?.structuredLyrics)
+    if (structured) return structured
+
+    // Older Subsonic servers identify lyrics using the artist and title. Use only
+    // metadata from this Navidrome connection, never browser-supplied match terms.
+    const song = cachedSong?.id === songId && cachedSong.title ? cachedSong : await this.getSong(songId)
+    if (typeof song?.title !== 'string' || !song.title.trim()) return { lrc: '' }
+    const legacy = await this.get('getLyrics', { artist: typeof song.artist === 'string' ? song.artist : '', title: song.title })
+    if (!legacy) return null
+    return { lrc: typeof legacy.lyrics?.value === 'string' ? legacy.lyrics.value.slice(0, MAX_LYRIC_CHARS) : '' }
   }
 
   /** 全量歌曲：artist→album→song 三级遍历 */
@@ -331,7 +388,7 @@ export class NavidromeClient {
     return playlistId
   }
 
-  async getCoverArt(coverId: string, size = 300): Promise<Buffer | null> {
+  async getCoverArt(coverId: string, size = 300): Promise<{ bytes: Buffer; mimeType: string } | null> {
     if (!this.configured) return null
     const url = `${this.baseUrl}/rest/getCoverArt`
     try {
@@ -340,8 +397,13 @@ export class NavidromeClient {
         read_timeout: 15_000,
         follow_max: 0,
       })
-      const buf = resp.body as Buffer
-      if (resp.statusCode === 200 && Buffer.isBuffer(buf) && buf.length > 100) return buf
+      const bytes = resp.body
+      if (resp.statusCode !== 200 || !Buffer.isBuffer(bytes)) return null
+      // Use only supported raster images; an error/HTML response is not cover art.
+      if (bytes.subarray(0, 3).toString('hex') === 'ffd8ff') return { bytes, mimeType: 'image/jpeg' }
+      if (bytes.subarray(0, 8).toString('hex') === '89504e470d0a1a0a') return { bytes, mimeType: 'image/png' }
+      if (/^GIF8[79]a$/.test(bytes.toString('ascii', 0, 6))) return { bytes, mimeType: 'image/gif' }
+      if (bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP') return { bytes, mimeType: 'image/webp' }
       return null
     } catch {
       return null
@@ -352,10 +414,10 @@ export class NavidromeClient {
    * 构造带鉴权的 stream 直链 URL（仅服务端 fetch 用，凭据不暴露给浏览器）。
    * subsonic stream 端点直接返回音频二进制，不走 subsonic-response 包装。
    */
-  streamUrl(songId: string): string {
+  streamUrl(songId: string, raw = false): string {
     const url = `${this.baseUrl}/rest/stream`
     const params = new URLSearchParams()
-    for (const [k, v] of Object.entries(this.makeParams({ id: songId }))) {
+    for (const [k, v] of Object.entries(this.makeParams({ id: songId, ...(raw ? { format: 'raw' } : {}) }))) {
       params.set(k, Array.isArray(v) ? String(v[0]) : String(v))
     }
     return `${url}?${params.toString()}`

@@ -710,6 +710,83 @@ for (const [format, ext] of [['mp3', 'png'], ['flac', 'jpg']] as const) {
   }
 }
 
+function id3JpegPicture(type: number, description: string, bytes: Buffer): [string, Buffer] {
+  return ['APIC', Buffer.concat([Buffer.from(`\0image/jpeg\0${String.fromCharCode(type)}${description}\0`), bytes])]
+}
+
+// Same RGBA PNG bytes as the Harmony cover-only PATCH regression fixture.
+const harmonyCover = { mimeType: 'image/png', base64: 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAADklEQVR4nGP4z8DwH4QBEfcD/ePF9e8AAAAASUVORK5CYII=' }
+
+test('APPKEY cover-only PNG replaces an unreadable front image and preserves audio, tags and back art', media, async t => {
+  const f = fixture(t)
+  f.generate()
+  const back = Buffer.from(coverImage(f.dataRoot, 'jpg').base64, 'base64')
+  withID3Frames(f.file, 4, [
+    ['TIT2', Buffer.from('\x03Original')], ['TRCK', Buffer.from('\x031/12')],
+    ['TXXX', Buffer.from('\x03catalogue\0Unselected tag')],
+    id3JpegPicture(4, 'Keep back', back),
+    id3JpegPicture(3, 'Replace front', Buffer.from([255, 216, 255, 217])),
+  ])
+  const { format: { tags }, streams } = ffprobe(f.file)
+  assert.equal(streams[2].tags.comment, 'Cover (front)')
+  assert.equal(streams[2].width, 0)
+  assert.equal(streams[2].disposition.attached_pic, 1)
+  const audioHash = hashStream(f.file, '0:a')
+  const backHash = hashStream(f.file, '0:v:0')
+  chmodSync(f.file, 0o640)
+  const before = statSync(f.file)
+  const service = new LocalTrackService(f.setup)
+  let updates = 0
+  const app = await clientApp(t, service, () => { updates++ })
+  const headers = { 'x-api-key': testApiKey }
+  const payload = { path: `${remotePrefix}/${f.songPath}` }
+  const initial = await app.inject({ method: 'POST', url: clientReadUrl, headers, payload })
+  assert.equal(initial.statusCode, 200, initial.body)
+  const fingerprint = initial.json().fingerprint
+  const saved = await app.inject({ method: 'PATCH', url: clientEditUrl, headers, payload: { ...payload, fingerprint, cover: harmonyCover } })
+  assert.equal(saved.statusCode, 200, saved.body)
+  assert.equal(saved.json().artworkWritten, true)
+  assert.notEqual(saved.json().fingerprint, fingerprint)
+  assert.equal(updates, 1)
+  const after = statSync(f.file)
+  assert.notEqual(after.ino, before.ino)
+  assert.equal(after.mode, before.mode)
+  assert.equal(after.uid, before.uid)
+  assert.equal(after.gid, before.gid)
+  assert.deepEqual(readdirSync(f.parentDir), [path.basename(f.file)])
+  const actual = ffprobe(f.file)
+  const { encoder: _encoder, ...actualTags } = actual.format.tags
+  assert.deepEqual(actualTags, tags)
+  assert.equal(hashStream(f.file, '0:a'), audioHash)
+  assert.deepEqual(actual.streams[2].tags, streams[1].tags)
+  assert.equal(hashStream(f.file, '0:v:1'), backHash)
+  const cover = await new LocalTrackService(f.setup).readCoverByPath(payload)
+  assert.equal(cover.mimeType, harmonyCover.mimeType)
+  assert.deepEqual(cover.bytes, Buffer.from(harmonyCover.base64, 'base64'))
+})
+
+test('an unreadable unselected picture still blocks cover-only edits without exposing media output', media, async t => {
+  const f = fixture(t)
+  f.generate()
+  withID3Frames(f.file, 4, [id3JpegPicture(4, 'Sensitive back picture', Buffer.from([255, 216, 255, 217]))])
+  const bytes = readFileSync(f.file)
+  const before = statSync(f.file)
+  const service = new LocalTrackService(f.setup)
+  let updates = 0
+  const app = await clientApp(t, service, () => { updates++ })
+  const { fingerprint } = await service.read('song-1')
+  const response = await app.inject({ method: 'PATCH', url: clientEditUrl, headers: { 'x-api-key': testApiKey },
+    payload: { path: `${remotePrefix}/${f.songPath}`, fingerprint, cover: harmonyCover } })
+  assert.equal(response.statusCode, 422, response.body)
+  assert.equal(response.json().code, 'metadata_not_preserved')
+  assert.equal(response.json().diagnostic, 'stream_verification_failed')
+  assert.doesNotMatch(response.body, /Sensitive back picture|dimensions not set|\/dev\/fd|\/proc\/self\/fd/u)
+  assert.equal(statSync(f.file).ino, before.ino)
+  assert.deepEqual(readFileSync(f.file), bytes)
+  assert.deepEqual(readdirSync(f.parentDir), [path.basename(f.file)])
+  assert.equal(updates, 0)
+})
+
 test('invalid Web and APPKEY cover payloads never replace the audio file', media, async t => {
   const f = fixture(t, 'flac')
   f.generate()

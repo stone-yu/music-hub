@@ -3,6 +3,8 @@
  *   GET  /api/v1/navidrome/status                         连接/库大小/加载状态
  *   GET  /api/v1/navidrome/stats                          曲库统计 + 歌单列表（只读）
  *   GET  /api/v1/navidrome/songs                          曲库歌曲列表（含封面/时长/格式）
+ *   GET  /api/v1/navidrome/songs/:id                      歌曲详情（只读 Navidrome）
+ *   GET  /api/v1/navidrome/songs/:id/lyrics               播放歌词（只读 Navidrome）
  *   GET  /api/v1/navidrome/playlist/:id                   歌单详情（含内含歌曲）
  *   GET  /api/v1/navidrome/cover/:id                      封面图代理（凭据不暴露给浏览器）
  *   GET  /api/v1/navidrome/stream/:id                     流式播放代理
@@ -55,6 +57,10 @@ function toMatchInput(list: MusicInfo[], platform: Platform): MatchInput[] {
 }
 
 const connectionChanged = { error: '连接配置已变更，请重试' }
+const noNavidrome = { error: '未配置 Navidrome 连接' }
+const invalidSongId = { error: '歌曲 ID 无效' }
+const validSongId = (id: string) => id.length <= 256 && !!id.trim() && !/[\u0000-\u001f\u007f]/u.test(id)
+const videoSuffix = /^(?:mp4|m4v|webm|mov|mkv|ogv|avi)$/i
 
 export async function navidromeRoutes(app: FastifyInstance): Promise<void> {
   app.get('/api/v1/navidrome/status', async (_req, reply) => {
@@ -149,6 +155,32 @@ export async function navidromeRoutes(app: FastifyInstance): Promise<void> {
     }
   })
 
+  // Normal information and playback lyrics must not resolve a MusicHub filesystem path.
+  app.get<{ Params: { id: string } }>('/api/v1/navidrome/songs/:id', async (req, reply) => {
+    reply.header('Cache-Control', 'private, no-store')
+    const { id } = req.params
+    if (!validSongId(id)) return reply.code(400).send(invalidSongId)
+    const client = navidromeClient
+    if (!client.configured) return reply.code(503).send(noNavidrome)
+    const song = await client.getSong(id)
+    if (client !== navidromeClient) return reply.code(409).send(connectionChanged)
+    if (!song) return reply.code(404).send({ error: 'Navidrome 歌曲不存在或获取失败' })
+    const { path, ...info } = song
+    return { ...info, navidromePath: path && path.length <= 4096 && path.trim() ? path : null }
+  })
+
+  app.get<{ Params: { id: string } }>('/api/v1/navidrome/songs/:id/lyrics', async (req, reply) => {
+    reply.header('Cache-Control', 'private, no-store')
+    const { id } = req.params
+    if (!validSongId(id)) return reply.code(400).send(invalidSongId)
+    const client = navidromeClient
+    if (!client.configured) return reply.code(503).send(noNavidrome)
+    const lyrics = await client.getSongLyrics(id, library.peekSong(id))
+    if (client !== navidromeClient) return reply.code(409).send(connectionChanged)
+    if (!lyrics) return reply.code(502).send({ error: '无法读取 Navidrome 歌词' })
+    return lyrics
+  })
+
   // Independent endpoint: preserve the three legacy lists for existing consumers.
   app.get('/api/v1/navidrome/home-shelves', async (_req, reply) => {
     const client = navidromeClient
@@ -226,25 +258,35 @@ export async function navidromeRoutes(app: FastifyInstance): Promise<void> {
   app.get<{ Params: { id: string } }>('/api/v1/navidrome/cover/:id', async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store')
     const client = navidromeClient
-    const buf = await client.getCoverArt(req.params.id)
+    const cover = await client.getCoverArt(req.params.id)
     if (client !== navidromeClient) return reply.code(409).send(connectionChanged)
-    if (!buf) return reply.code(404).send({ error: '封面不存在' })
-    return reply.type('image/jpeg').send(buf)
+    if (!cover) return reply.code(404).send({ error: '封面不存在' })
+    return reply.header('X-Content-Type-Options', 'nosniff').type(cover.mimeType).send(cover.bytes)
   })
 
   // 音视频流代理：保留 Range / 206 / 416，支持浏览器拖动播放进度。
   app.get<{ Params: { id: string } }>('/api/v1/navidrome/stream/:id', async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store')
+    reply.header('X-Content-Type-Options', 'nosniff')
+    const { id } = req.params
+    if (!validSongId(id)) return reply.code(400).send(invalidSongId)
     const client = navidromeClient
-    if (!client.configured) return reply.code(503).send({ error: '未配置 Navidrome 连接' })
-    const song = library.getSongs().find((s) => s.id === req.params.id)
-    return proxyMediaStream(req, reply, client.streamUrl(req.params.id), song?.suffix, async (input, init) => {
+    if (!client.configured) return reply.code(503).send(noNavidrome)
+    // A cold snapshot must not kick off a refresh/metadata prewarm just to play
+    // a song. Only Navidrome can supply the suffix when it is not cached.
+    const cachedSuffix = library.peekSong(id)?.suffix
+    const suffix = cachedSuffix || (await client.getSong(id))?.suffix
+    if (client !== navidromeClient) return reply.code(409).send(connectionChanged)
+    const raw = videoSuffix.test(suffix?.replace(/^\./, '') || '')
+    return proxyMediaStream(req, reply, client.streamUrl(id, raw), suffix, async (input, init) => {
       try {
         const upstream = await fetch(input, { ...init, redirect: 'error' })
-        if (client === navidromeClient) return upstream
+        // Subsonic may send API errors with HTTP 200. Never relay these as media.
+        const type = upstream.headers.get('content-type')?.split(';', 1)[0] || ''
+        if (client === navidromeClient && (!upstream.ok || !/^(?:text\/|.*(?:json|xml)$)/i.test(type))) return upstream
         await upstream.body?.cancel()
       } catch { /* Never expose a credential-bearing upstream URL in errors. */ }
-      throw new Error('无法读取 Navidrome 音频流')
+      throw new Error('无法读取 Navidrome 音视频流')
     })
   })
 

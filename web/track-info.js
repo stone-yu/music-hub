@@ -8,7 +8,7 @@
   ]
   const fields = new Map(groups.flatMap(([, entries]) => entries))
   const legacy = new Set(['title', 'artist', 'album', 'albumArtist', 'date', 'genre', 'trackNumber', 'discNumber', 'composer', 'comment', 'lyrics'])
-  let infoVisit = 0, workScope, working = false, dirty = () => false
+  let infoScope, workScope, working = false, dirty = () => false
   function el(tag, text, className) {
     const node = document.createElement(tag)
     if (text != null) node.textContent = text
@@ -38,18 +38,27 @@
   }
   function openInfo(item = selected()) {
     if (!item || !['nav', 'net'].includes(item.kind)) return toast('当前没有可查看的歌曲')
-    const info = describe(item), visit = ++infoVisit
-    $('#track-info-heading').textContent = info.title || '未命名'
-    body.replaceChildren(rows([['标题', info.title], ['专辑', info.album], ['歌手', info.artist], ['流派', info.genre], ['年份', info.date || info.year], ['时长', info.duration > 0 ? fmtTime(info.duration) : '']]), rows([
-      ['大小', info.size > 0 ? `${(info.size / 1e6).toFixed(2)} MB` : ''], ['格式', String(info.format || info.suffix || '').toUpperCase()], ['码率', info.bitRate > 0 ? `${Math.round(info.bitRate)} kbps` : ''],
-    ]))
+    infoScope?.abort()
+    infoScope = undefined
+    const fallback = describe(item), libraryTrack = item.kind === 'nav'
+    const render = (info, pathStatus) => {
+      $('#track-info-heading').textContent = info.title || '未命名'
+      const details = [
+        ['大小', info.size > 0 ? `${(info.size / 1e6).toFixed(2)} MB` : ''], ['格式', String(info.format || info.suffix || '').toUpperCase()], ['码率', info.bitRate > 0 ? `${Math.round(info.bitRate)} kbps` : ''],
+      ]
+      if (libraryTrack) details.push(['声道', info.channels])
+      body.replaceChildren(rows([['标题', info.title], ['专辑', info.album], ['歌手', info.artist], ['流派', info.genre], ['年份', info.date || info.year], ['时长', info.duration > 0 ? fmtTime(info.duration) : '']]), rows(details))
+      if (libraryTrack) body.append(rows([['曲库路径', info.navidromePath || pathStatus]]))
+    }
+    render(fallback, '正在读取…')
     if (!dialog.open) dialog.showModal()
-    if (item.kind !== 'nav') return
-    const paths = rows([['曲库路径', '正在读取…']]), cell = paths.querySelector('dd')
-    body.append(paths)
-    void fetchJSON(`${trackPath(item)}/path`).then(result => {
-      if (visit === infoVisit && dialog.open) cell.textContent = result.navidromePath || 'Navidrome 未返回文件路径'
-    }, () => { if (visit === infoVisit && dialog.open) cell.textContent = '读取曲库路径失败' })
+    if (!libraryTrack) return
+    const request = new AbortController()
+    infoScope = request
+    const active = () => dialog.open && infoScope === request
+    void fetchJSON(`/api/v1/navidrome/songs/${encodeURIComponent(item.id)}`, { cache: 'no-store', signal: request.signal }).then(result => {
+      if (active()) render({ ...fallback, ...result }, 'Navidrome 未返回文件路径')
+    }, () => { if (active()) render(fallback, '读取 Navidrome 歌曲信息失败') })
   }
   function candidateImage(value) {
     if (typeof value !== 'string' || !/^https?:\/\//i.test(value) || /[\s\\]/u.test(value)) return ''
@@ -276,7 +285,7 @@
   $('#gp-track-info').onclick = () => openInfo()
   $('#gp-track-scrape').onclick = () => void openWorkspace()
   $('#track-info-close').onclick = () => dialog.close()
-  dialog.addEventListener('close', () => { if (!dialog.open) { ++infoVisit; body.replaceChildren() } })
+  dialog.addEventListener('close', () => { if (!dialog.open) { infoScope?.abort(); infoScope = undefined; body.replaceChildren() } })
   $('#track-workspace-close').onclick = requestClose
   workspace.addEventListener('cancel', e => { e.preventDefault(); requestClose() })
   window.openLibraryTrackInfo = song => openInfo({ kind: 'nav', id: song.id, song })

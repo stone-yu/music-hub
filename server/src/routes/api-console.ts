@@ -27,6 +27,8 @@ const catalog = [
   ['DELETE', '/api/v1/tasks/:id', '任务', '删除任务记录'],
   ['GET', '/api/v1/sources', '音源', '列出已导入的音源'],
   ['GET', '/api/v1/navidrome/songs', '曲库', '分页查询曲库歌曲'],
+  ['GET', '/api/v1/navidrome/songs/:id', '曲库', '读取 Navidrome 歌曲信息'],
+  ['GET', '/api/v1/navidrome/songs/:id/lyrics', '曲库', '读取 Navidrome 播放歌词'],
   ['GET', '/api/v1/navidrome/stream/:id', '曲库', '播放曲库歌曲'],
   ['GET', '/api/v1/local-tracks/:id', '曲库', '读取映射后的本地歌曲元数据'],
   ['PATCH', '/api/v1/local-tracks/:id/metadata', '曲库', '将刮削标签写回歌曲原文件'],

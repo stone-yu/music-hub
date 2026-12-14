@@ -83,6 +83,7 @@ const DIAGNOSTICS = {
   probe_invalid_response: '媒体工具返回的元数据格式无效。',
   no_audio_stream: '未检测到音频流。',
   tool_failed: '媒体工具未能完成探测。',
+  stream_verification_failed: '无法校验需要保留的媒体数据。',
 } as const
 export type LocalTrackDiagnostic = keyof typeof DIAGNOSTICS
 
@@ -814,16 +815,26 @@ export class LocalTrackService {
     return probe
   }
 
-  private async streamHashes(fd: number, count: number): Promise<string[]> {
-    const output = await this.runMedia('ffmpeg', [
-      '-v', 'error', '-xerror', '-nostdin', ...INPUT_OPTIONS, '-i', FD_INPUT,
-      '-map', '0', '-c', 'copy', '-f', 'streamhash', '-hash', 'sha256', '-',
-    ], [fd])
+  private async streamHashes(fd: number, count: number, omitIndex = -1): Promise<string[]> {
+    // Streamhash validates dimensions even with stream copy. Do not map the
+    // selected old front cover: it can be unreadable and is being discarded.
+    const maps = omitIndex === -1 ? ['-map', '0'] : Array.from({ length: count }, (_, index) => index)
+      .flatMap(index => index === omitIndex ? [] : ['-map', `0:${index}`])
+    let output: string
+    try {
+      output = await this.runMedia('ffmpeg', [
+        '-v', 'error', '-xerror', '-nostdin', ...INPUT_OPTIONS, '-i', FD_INPUT,
+        ...maps, '-c', 'copy', '-f', 'streamhash', '-hash', 'sha256', '-',
+      ], [fd])
+    } catch (err) {
+      if (err instanceof LocalTrackError && err.code === 'remux_failed') throw error('preserve', 'stream_verification_failed')
+      throw err
+    }
     const lines = output.trim().split('\n')
-    if (lines.length !== count) throw error('preserve')
+    if (lines.length !== count - (omitIndex === -1 ? 0 : 1)) throw error('preserve', 'stream_verification_failed')
     return lines.map((line, index) => {
       const parts = /^(\d+),[a-z],SHA256=([0-9a-f]{64})$/u.exec(line)
-      if (!parts || Number(parts[1]) !== index) throw error('preserve')
+      if (!parts || Number(parts[1]) !== index) throw error('preserve', 'stream_verification_failed')
       return parts[2]
     })
   }
@@ -999,7 +1010,7 @@ export class LocalTrackService {
 
       const artwork = cover ? coverStreams(source) : undefined
       const dimensions = cover ? await validateCover(cover) : undefined
-      const sourceHashes = artwork ? await this.streamHashes(track.sourceFd, source.streams?.length ?? 0) : undefined
+      const sourceHashes = artwork ? await this.streamHashes(track.sourceFd, source.streams?.length ?? 0, artwork.inputIndex) : undefined
       this.verify(loc)
       if (cover) {
         coverPath = path.join(track.parentPath, `.music-hub-cover-${randomUUID()}.tmp`)
@@ -1036,7 +1047,7 @@ export class LocalTrackService {
         const stagedHashes = await this.streamHashes(stagedFd, streams.length)
         const expected = createHash('sha256').update(cover.bytes).digest('hex')
         if (stagedHashes[artwork.outputIndex] !== expected
-          || sourceHashes.filter((_, index) => index !== artwork.inputIndex).join() !== stagedHashes.filter((_, index) => index !== artwork.outputIndex).join()) throw error('preserve')
+          || sourceHashes.join() !== stagedHashes.filter((_, index) => index !== artwork.outputIndex).join()) throw error('preserve')
       }
       const stagedNative = native ? mp3Native(stagedFd, tags) : undefined
       if (native && JSON.stringify(native.opaque) !== JSON.stringify(stagedNative?.opaque)) throw error('preserve')

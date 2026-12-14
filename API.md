@@ -392,7 +392,10 @@ curl -b cookie.txt -X PATCH http://127.0.0.1:23330/api/v1/settings \
 ### 曲库连接与单曲刮削
 
 - `GET /api/v1/library/settings` 返回 Navidrome 地址、账号和 `passwordSet`，不回传密码。`POST /api/v1/library/settings/test` 测试候选配置，`PATCH /api/v1/library/settings` 验证成功后保存并切换连接。提交 `{ "url": "...", "user": "...", "password": "..." }`，空值保留原值；启用鉴权时仅网页会话可用。
-- `GET /api/v1/local-tracks/:id/path` 返回 Navidrome 原始曲库路径 `navidromePath`（未提供时为 `null`），不依赖本地映射。
+- `GET /api/v1/navidrome/songs/:id` 从 Navidrome 读取歌曲详情，包括曲库原始路径 `navidromePath`（未提供时为 `null`）、流派、年份、大小、格式、码率和声道（Navidrome 提供时）。不使用本地映射或探测文件。
+- `GET /api/v1/navidrome/songs/:id/lyrics` 优先按歌曲 ID 使用 Navidrome 的结构化歌词，返回 `{synced,lines:[{start,value}]}`，`start` 单位为毫秒。旧服务器或没有可用结构化歌词时，仅向同一 Navidrome 按歌手与标题查找，返回 `{lrc}`（无歌词为 `""`）。不会读取 MusicHub 本地文件或使用搜索音源补歌词。
+- `GET /api/v1/navidrome/stream/:id` 和 `/cover/:id` 通过 MusicHub 代理 Navidrome，不向浏览器下发连接凭据。音频格式与码率由 Navidrome 决定，已知视频保留原始流。播放不会触发本地文件预热。
+- `GET /api/v1/local-tracks/:id/path` 仍兼容旧调用，返回 Navidrome 原始曲库路径 `navidromePath`（未提供时为 `null`），不依赖本地映射。
 - `GET /api/v1/local-tracks/:id` 按 Navidrome 歌曲 ID 读取映射文件的标签、媒体属性、相对路径与 `fingerprint`。`localDisplayPath` 相对于音乐根目录（Docker 为 `/app/music`），`path` 相对于匹配的本地映射根目录。
 - `PATCH /api/v1/local-tracks/:id/metadata` 提交 `{ "fingerprint": "<读取返回值>", "tags": { "title": "新标题" } }`。可另传 `cover: {mimeType,base64}`（JPEG 或 PNG，解码后最多 5 MiB）替换正面封面；只换封面时可以省略 `tags`。成功替换封面返回 `artworkWritten: true`。只修改提交的内容；文件变化返回 `409`。仅支持安全校验通过的 MP3 / FLAC 写回，不用传本地绝对路径，也不会移动文件。按路径访问的客户端 PATCH 不接受 `cover`。
 

@@ -154,6 +154,11 @@ export const library = {
     return state.songs
   },
 
+  /** Playback can inspect a snapshot without triggering refresh or scraper warming. */
+  peekSong(id: string): NavidromeSong | undefined {
+    return state.songs.find((song) => song.id === id)
+  },
+
   /** 主动刷新，scanFirst=true 先扫描 */
   refresh(scanFirst = false): void {
     refresh(scanFirst)

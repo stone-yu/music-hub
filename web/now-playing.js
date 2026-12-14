@@ -103,8 +103,12 @@
     if (!followTimer) centerLyric(force)
   }
 
-  function showLyrics(raw, emptyMessage) {
-    const { timed, plain } = parseLyrics(raw)
+  function showLyrics(lyrics, emptyMessage) {
+    const { timed, plain } = Array.isArray(lyrics?.lines)
+      ? lyrics.synced
+        ? { timed: lyrics.lines.map(({ start, value }) => ({ time: start / 1000, words: value })), plain: [] }
+        : { timed: [], plain: lyrics.lines.map(line => line.value) }
+      : parseLyrics(lyrics?.lrc ?? lyrics)
     lyricsList.replaceChildren()
     lyricButtons = []
     lyricTimes = timed.map(line => line.time)
@@ -151,18 +155,17 @@
     lyricTrack = track
     lyricsRequest?.abort()
     lyricsRequest = undefined
-    const embedded = availableLyrics(track)
-    if (embedded || track?.kind !== 'nav' || !track.id) {
-      showLyrics(embedded, track ? '暂无歌词' : '播放歌曲后显示歌词')
+    if (track?.kind !== 'nav' || !track.id) {
+      showLyrics(availableLyrics(track), track ? '暂无歌词' : '播放歌曲后显示歌词')
       return
     }
     showLyrics('', '正在读取歌词…')
     const request = new AbortController()
     lyricsRequest = request
     const timeout = setTimeout(() => request.abort(), 10_000)
-    fetchJSON(`/api/v1/local-tracks/${encodeURIComponent(track.id)}`, { signal: request.signal, cache: 'no-store' })
+    fetchJSON(`/api/v1/navidrome/songs/${encodeURIComponent(track.id)}/lyrics`, { signal: request.signal, cache: 'no-store' })
       .then(result => {
-        if (screen.open && lyricsRequest === request && track === playQueue[playIndex]) showLyrics(result.lyrics, '暂无歌词')
+        if (screen.open && lyricsRequest === request && track === playQueue[playIndex]) showLyrics(result, '暂无歌词')
       })
       .catch(() => {
         if (screen.open && lyricsRequest === request && track === playQueue[playIndex]) showLyrics('', '暂无可用歌词')
