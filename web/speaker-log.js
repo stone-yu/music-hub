@@ -153,7 +153,86 @@
       if (mode) load()
     })
   }
-  $('#sl-refresh').onclick = load
+  const cloud = $('#sl-dialogues'),
+    target = $('#sl-device'),
+    messages = $('#sl-messages')
+  const earlier = $('#sl-earlier'),
+    messageStatus = $('#sl-message-status')
+  let cursor = null
+  function toggleCloud(active) {
+    request++
+    detailVersion++
+    cloud.hidden = !active
+    for (const node of [form, info, $('#sl-layout'), $('#sl-voice'), $('#sl-clear')]) node.hidden = active
+    $('#sl-local').setAttribute('aria-pressed', String(!active))
+    $('#sl-cloud').setAttribute('aria-pressed', String(active))
+    messages.replaceChildren()
+    target.replaceChildren()
+    earlier.hidden = true
+    cursor = null
+  }
+  async function conversations(append = false, refreshDevices = false) {
+    const version = ++request
+    const before = append ? cursor : null
+    if (!append) {
+      messages.replaceChildren()
+      cursor = null
+    }
+    earlier.hidden = true
+    messageStatus.textContent = '正在读取米家对话…'
+    try {
+      if (refreshDevices || !target.value) {
+        let previous = target.value
+        try {
+          previous ||= localStorage.getItem('hub-speaker')
+        } catch {}
+        target.replaceChildren()
+        const { devices } = await fetchJSON(api + '/devices')
+        if (request !== version) return
+        for (const d of devices) target.add(new Option(`${d.name} · ${d.hardware}`, d.id, false, d.id === previous))
+        if (!target.value) {
+          messageStatus.textContent = '未找到音箱，请先在「设备与播放」连接账号。'
+          return
+        }
+      }
+      const { rows, next } = await post('/conversations', { device: target.value, before })
+      if (request !== version) return
+      for (const row of rows) {
+        const article = el('article')
+        article.append(
+          el('time', row.time ? stamp(row.time) : '时间未知'),
+          el('strong', row.query || '未返回识别文字'),
+        )
+        for (const reply of row.replies) article.append(el('p', reply))
+        if (!row.replies.length) article.append(el('small', '小米未返回文字回复'))
+        messages.append(article)
+      }
+      cursor = next
+      earlier.hidden = !cursor
+      messageStatus.textContent = messages.childElementCount
+        ? `已显示 ${messages.childElementCount} 条${cursor ? '' : ' · 小米未提供更早的记录'}`
+        : '该设备暂无可读取的对话。'
+    } catch (e) {
+      if (request !== version) return
+      messageStatus.textContent = e.message
+      earlier.hidden = !cursor
+    }
+  }
+  $('#sl-cloud').onclick = () => {
+    if (cloud.hidden) {
+      toggleCloud(true)
+      conversations()
+    }
+  }
+  $('#sl-local').onclick = () => {
+    if (!cloud.hidden) {
+      toggleCloud(false)
+      load()
+    }
+  }
+  target.onchange = () => conversations()
+  earlier.onclick = () => conversations(true)
+  $('#sl-refresh').onclick = () => (cloud.hidden ? load() : conversations(false, true))
   $('#sl-clear').onclick = async () => {
     if (!confirm('清空当前小米账号的全部使用记录和流转详情？包括筛选范围外的记录，无法恢复。')) return
     try {
@@ -193,6 +272,8 @@
   }
   window.speakerLog = (tab) => {
     mode = tab
+    toggleCloud(false)
+    $('#sl-tabs').hidden = tab !== 'history'
     request++
     detailVersion++
     if (modal.open) modal.close()

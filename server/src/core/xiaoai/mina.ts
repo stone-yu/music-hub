@@ -18,6 +18,7 @@
  * SOFTWARE.
  */
 import { createHash, randomBytes } from 'node:crypto'
+import { actionPath, directiveForm, validDid } from './miot.js'
 
 const account = 'https://account.xiaomi.com'
 const mina = 'https://api2.mina.mi.com'
@@ -27,8 +28,8 @@ const musicModels = new Set(
     ' ',
   ),
 )
-export type Session = { uid: string; token: string; did: string }
-export type Speaker = { id: string; name: string; hardware: string; presence: string }
+export type Session = { uid: string; token: string; did: string; miot?: { token: string; ssecurity: string } }
+export type Speaker = { id: string; name: string; hardware: string; presence: string; miotDid?: string }
 export type Pairing = { did: string; image: string; pollUrl: string; expires: number }
 export type Command = { method: string; message: Record<string, unknown> }
 export class SpeakerError extends Error {}
@@ -122,10 +123,28 @@ export class Mina {
     const grant = await decode(r)
     if (grant.code) throw new SpeakerError('扫码未获授权，请重新获取二维码')
     if (!grant.passToken || !grant.userId) return
-    const cookie =
-      `passToken=${grant.passToken}; userId=${grant.userId}; deviceId=${did}; sdkVersion=3.8.6` +
-      (grant.cUserId ? `; cUserId=${grant.cUserId}` : '')
-    const login = await decode(await this.call(`${account}/pass/serviceLogin?sid=micoapi&_json=true`, did, cookie))
+    const uid = String(grant.userId)
+    const extra =
+      `userId=${uid}; deviceId=${did}; sdkVersion=3.8.6` + (grant.cUserId ? `; cUserId=${grant.cUserId}` : '')
+    const primary = await this.exchange('micoapi', uid, did, `passToken=${grant.passToken}; ${extra}`)
+    const session: Session = { uid, did, token: primary.token }
+    // The account grant can rotate. Use it only for this exchange; never persist it.
+    const cookie = `passToken=${primary.rotated || grant.passToken}; ${extra}`
+    const home = await this.exchange('xiaomiio', uid, did, cookie).catch(() => undefined)
+    if (home) session.miot = { token: home.token, ssecurity: home.ssecurity }
+    return session
+  }
+
+  private async exchange(sid: 'micoapi' | 'xiaomiio', uid: string, did: string, cookie: string) {
+    const response = await this.call(`${account}/pass/serviceLogin?sid=${sid}&_json=true`, did, cookie)
+    const login = await decode(response)
+    if (login.code || (login.userId != null && String(login.userId) !== uid))
+      throw new SpeakerError('小米账号授权异常')
+    const rotated = response.headers
+      .getSetCookie()
+      .find((v) => v.startsWith('passToken='))
+      ?.split(';')[0]
+      ?.slice(10)
     if (!login.location || !login.nonce || !login.ssecurity) throw new SpeakerError('小爱音箱授权失败，请重新扫码')
     const sign = createHash('sha1').update(`nonce=${login.nonce}&${login.ssecurity}`).digest('base64')
     let next =
@@ -141,7 +160,7 @@ export class Mina {
         .find((v) => v.startsWith('serviceToken='))
         ?.split(';')[0]
         ?.slice('serviceToken='.length)
-      if (token && sts.status < 400) return { uid: String(login.userId || grant.userId), token, did }
+      if (token && sts.status < 400) return { token, ssecurity: login.ssecurity, rotated }
       const loc = sts.headers.get('location')
       if (!loc) break
       next = new URL(loc, next).href
@@ -166,32 +185,73 @@ export class Mina {
       throw new SpeakerError('获取设备失败，请检查小米账号授权或重新扫码')
     return res.data
       .filter((d: any) => typeof d?.deviceID === 'string' && d.deviceID)
-      .map((d: any) => ({
-        id: d.deviceID,
-        name: String(d.alias || d.name || d.hardware || '小爱音箱'),
-        hardware: String(d.hardware || ''),
-        presence: String(d.presence || ''),
-      }))
+      .map((d: any) => {
+        const speaker: Speaker = {
+          id: d.deviceID,
+          name: String(d.alias || d.name || d.hardware || '小爱音箱'),
+          hardware: String(d.hardware || ''),
+          presence: String(d.presence || ''),
+        }
+        const miotDid = validDid(d.miotDID)
+        if (miotDid) Object.defineProperty(speaker, 'miotDid', { value: miotDid, enumerable: false })
+        return speaker
+      })
   }
 
-  async voice(s: Session, speaker: Speaker) {
-    let records: { time: number; query: string }[]
+  async execute(s: Session, speaker: Speaker, text: string): Promise<void> {
+    if (typeof text !== 'string' || !text.trim() || text.length > 100 || /[\x00-\x1F\x7F]/.test(text))
+      throw new SpeakerError('请输入 1–100 字的单行文字指令')
+    if (!s.miot?.token || !s.miot.ssecurity) throw new SpeakerError('缺少米家授权，请重新扫码')
+    const body = directiveForm(speaker.hardware, speaker.miotDid || '', text.trim(), s.miot.ssecurity)
+    if (!body) throw new SpeakerError('当前音箱不支持文字指令或缺少米家设备编号')
+    const headers = new Headers({
+      'User-Agent': `Android-7.1.1-1.0.0-ONEPLUS A3010-136-${s.did} APP/xiaomi.smarthome APPV/62830`,
+      'X-Xiaomi-Protocal-Flag-Cli': 'PROTOCAL-HTTP2',
+      'Content-Type': 'application/x-www-form-urlencoded',
+      Cookie: `userId=${s.uid}; serviceToken=${s.miot.token}; PassportDeviceId=${s.did}`,
+    })
+    // Never retry an ambiguous response: the device may already have acted on the directive.
+    try {
+      const response = await this.request(`https://api.io.mi.com/app${actionPath}`, {
+        method: 'POST',
+        body,
+        headers,
+        redirect: 'manual',
+        signal: AbortSignal.timeout(8000),
+      })
+      if (response.status === 401 || response.status === 403) throw new SpeakerError('米家授权已失效，请重新扫码')
+      const res = await decode(response)
+      if (res.code !== 0 && /auth|token/i.test(String(res.message)))
+        throw new SpeakerError('米家授权已失效，请重新扫码')
+      if (res.code !== 0 || res.result?.code !== 0) throw new SpeakerError('米家或音箱未确认文字指令，请检查设备状态')
+    } catch (error) {
+      if (error instanceof SpeakerError) throw error
+      throw new SpeakerError('无法确认文字指令是否送达，请检查设备状态')
+    }
+  }
+
+  async conversations(s: Session, speaker: Speaker, before = Date.now()) {
+    type Answer = { type?: string; tts?: { text?: string }; text?: string }
+    let records: { time: number; query: string; answers?: Answer[] }[]
+    let more: boolean | undefined
     if (speaker.hardware.toUpperCase() === 'M01') {
       const data = await this.ubus(s, speaker.id, { method: 'nlp_result_get', message: {} }, 'mibrain')
       const items = JSON.parse(data?.info || '{"result":[]}').result
-      records = items.slice(0, 20).map((item: any) => {
+      records = items.map((item: any) => {
         const n = typeof item.nlp === 'string' ? JSON.parse(item.nlp) : item.nlp
         const time = Number(n?.meta?.timestamp)
         return {
           time: time < 1e11 ? time * 1000 : time,
           query: n?.response?.answer?.find((a: any) => a.intention?.query)?.intention.query,
+          answers: n?.response?.answer?.map((a: any) => ({ type: a.domain, text: a.content?.to_speak })),
         }
       })
+      more = false
     } else {
       const args = new URLSearchParams({
         source: 'dialogu',
         hardware: speaker.hardware,
-        timestamp: String(Date.now()),
+        timestamp: String(before),
         limit: '20',
       })
       const res = await decode(
@@ -202,10 +262,36 @@ export class Mina {
         ),
       )
       if (res.code !== 0) throw new SpeakerError('读取语音记录失败，请确认授权')
-      if (res.data === '') return []
-      records = (typeof res.data === 'string' ? JSON.parse(res.data) : res.data).records
+      const data = res.data === '' ? { records: [] } : typeof res.data === 'string' ? JSON.parse(res.data) : res.data
+      records = data?.records
+      const flag = data?.hasMore ?? data?.has_more
+      if (flag != null) more = flag === true || flag === 1 || flag === 'true' || flag === '1'
     }
-    // Only retain the requested music phrase. Never return raw replies or unrelated conversations.
+    if (!Array.isArray(records)) throw new SpeakerError('小米未返回有效的对话列表')
+    const rows = records
+      .filter((r) => r && typeof r === 'object')
+      .map((r) => {
+        const answers = Array.isArray(r.answers) ? r.answers : []
+        const time = Number(r.time)
+        return {
+          time: Number.isSafeInteger(time) && time > 0 ? time : 0,
+          query: typeof r.query === 'string' ? r.query : '',
+          replies: answers
+            .map(
+              (a) => a?.tts?.text || a?.text || (a?.type === 'AUDIO' ? '[音频回复]' : a?.type ? `[${a.type}]` : ''),
+            )
+            .filter((v): v is string => typeof v === 'string' && !!v),
+        }
+      })
+    const times = rows.map((r) => r.time).filter((t) => t > 1 && t <= before)
+    // Guard against firmware returning the same page regardless of timestamp.
+    const next = times.length && (more ?? true) ? Math.min(...times) - 1 : null
+    return { rows: rows.filter((r) => r.time <= before), next }
+  }
+
+  async voice(s: Session, speaker: Speaker) {
+    const { rows: records } = await this.conversations(s, speaker)
+    // The optional local import remains music-only; full conversations are display-only.
     return records.slice(0, 20).flatMap(({ time, query }) => {
       const title =
         typeof query === 'string' &&
@@ -240,16 +326,58 @@ export class Mina {
   async command(s: Session, deviceId: string, cmd: Command) {
     const data = await this.ubus(s, deviceId, cmd)
     if (cmd.method !== 'player_get_play_status') return { ok: true }
-    const info = JSON.parse(data?.info || '{}')
-    if (!Number.isInteger(info.status)) throw new SpeakerError('未读到播放状态')
-    const detail = info.play_song_detail
-    const ms = (value: unknown) =>
-      typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
+    const object = (value: unknown) => {
+      if (typeof value === 'string') {
+        try {
+          value = JSON.parse(value)
+        } catch {
+          return {}
+        }
+      }
+      return value && typeof value === 'object' ? (value as Record<string, unknown>) : {}
+    }
+    const integer = (value: unknown) => {
+      if (typeof value === 'string' && /^\d+$/.test(value)) value = Number(value)
+      return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
+    }
+    const info = object(data?.info ?? data)
+    const status = integer(info.status)
+    if (status === undefined) throw new SpeakerError('设备未返回播放状态，请确认音箱在线后重试')
+    const detail = object(info.play_song_detail ?? info.playSongDetail)
+    const audio = object(detail.audio_item ?? detail.audioItem)
+    const meta = object(audio.item_meta ?? audio.itemMeta ?? detail.item_meta)
+    const text = (...values: unknown[]) =>
+      values
+        .find((s): s is string => typeof s === 'string' && !!s.trim() && !/https?:\/\/|speaker-media\//i.test(s))
+        ?.trim()
+        .slice(0, 200)
+    const volume = integer(info.volume)
     return {
-      status: info.status,
-      volume: Number.isInteger(info.volume) ? info.volume : null,
-      position: ms(detail?.position),
-      duration: ms(detail?.duration),
+      status,
+      volume: volume !== undefined && volume <= 100 ? volume : null,
+      position: integer(detail.position ?? info.position),
+      duration: integer(detail.duration ?? info.duration),
+      title: text(
+        detail.title,
+        detail.song_name,
+        detail.songName,
+        detail.name,
+        detail.audio_name,
+        meta.title,
+        audio.title,
+        info.title,
+        info.song_name,
+      ),
+      artist: text(
+        detail.artist,
+        detail.artist_name,
+        detail.singer,
+        detail.singer_name,
+        meta.artist,
+        meta.singer,
+        audio.artist,
+        info.artist,
+      ),
     }
   }
 }

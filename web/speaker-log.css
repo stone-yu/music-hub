@@ -1,4 +1,13 @@
 #view-speaker-log { font-size:14px; }
+#view-speaker-log [hidden] { display:none !important; }
+#sl-tabs { display:inline-flex; margin:16px 0 0; padding:3px; gap:3px; border-radius:13px; background:var(--bg-soft); }
+#sl-tabs button { border:0; color:var(--text-muted); background:transparent; min-height:32px; }
+#sl-tabs button[aria-pressed=true] { background:var(--card); color:var(--ink); font-weight:600; }
+#sl-dialogues { margin-top:16px; color:var(--text-muted); font-size:13px; overflow-wrap:anywhere; }
+#sl-dialogues label { display:inline-flex; align-items:center; gap:8px; margin:0 12px 8px 0; max-width:100%; }
+#sl-dialogues article { padding:16px 0; border-bottom:1px solid var(--border); }
+#sl-dialogues strong { display:block; margin:7px 0; font-size:15px; color:var(--ink); }
+#sl-dialogues article p { white-space:pre-wrap; margin:6px 0 0; padding-left:12px; border-left:2px solid var(--accent); color:var(--ink); line-height:1.65; }
 .sl-head, #sl-filter, #sl-pages, #sl-filter label { display:flex; flex-wrap:wrap; align-items:center; gap:9px; }
 .sl-head h2, #sl-import h2 { font-size:18px; margin:0 auto 0 0; }
 #view-speaker-log :is(button,input,select) { color:var(--text); background:var(--card); border:1px solid var(--border); border-radius:10px; min-height:38px; padding:7px 12px; min-width:0; max-width:100%; font:inherit; }

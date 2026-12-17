@@ -61,6 +61,61 @@ test('model-specific pushes use the exact ticket, cloud and device failures are 
   }
 })
 
+test('status accepts nested and string payloads without exposing a stream URL', async () => {
+  const info = {
+    status: '1',
+    volume: '0',
+    play_song_detail: {
+      position: '22000',
+      duration: 80000,
+      song_name: '晴天',
+      artist: '歌手',
+      url: 'https://private',
+    },
+  }
+  for (const value of [info, JSON.stringify(info)]) {
+    const client = new Mina(async () => Response.json({ code: 0, data: JSON.stringify({ info: value }) }))
+    const result = await client.command({ uid: '1', token: 't', did: 'a' }, 'device', {
+      method: 'player_get_play_status',
+      message: {},
+    })
+    assert.deepEqual(result, {
+      status: 1,
+      volume: 0,
+      position: 22000,
+      duration: 80000,
+      title: '晴天',
+      artist: '歌手',
+    })
+  }
+})
+
+test('conversation pages keep non-music interactions, multiple replies and no raw metadata', async () => {
+  const client = new Mina(async (url) => {
+    const cursor = new URL(String(url)).searchParams.get('timestamp')
+    return Response.json({
+      code: 0,
+      data: JSON.stringify({
+        hasMore: true,
+        records: [
+          { time: 200, query: '天气', answers: [{ tts: { text: '晴' } }, { type: 'AUDIO', url: 'private' }] },
+          { time: 190, query: '打开灯', answers: cursor === '210' ? [] : undefined },
+        ],
+      }),
+    })
+  })
+  const s = { uid: '1', token: 't', did: 'a' },
+    d = { id: 'speaker', hardware: 'LX05', name: '客厅', presence: 'online' }
+  assert.deepEqual(await client.conversations(s, d, 210), {
+    rows: [
+      { time: 200, query: '天气', replies: ['晴', '[音频回复]'] },
+      { time: 190, query: '打开灯', replies: [] },
+    ],
+    next: 189,
+  })
+  assert.equal((await client.conversations(s, d, 189)).next, null)
+})
+
 test('network music relay excludes internal addresses', () => {
   for (const host of ['127.0.0.1', '10.1.1.1', '::ffff:192.168.1.1', '::1', '169.254.169.254', 'fc00::1'])
     assert.equal(publicAddress(host), false)
@@ -110,13 +165,26 @@ test('both libraries → authenticated speaker commands → expiring GET/HEAD/Ra
   const pushed: string[] = []
   const commands: any[] = []
   const resolved: any[] = []
+  const instructions: string[] = []
   await app.register(xiaoaiRoutes, {
     dir,
     now: () => clock,
     mina: {
       start: async () => ({ did: 'test', image: 'mock', pollUrl: 'secret', expires: clock + 5000 }),
-      poll: async () => ({ uid: '1', did: 'test', token: 'secret' }),
-      devices: async () => [{ id: 'home', name: '客厅', hardware: 'X', presence: 'online' }],
+      poll: async () => ({
+        uid: '1',
+        did: 'test',
+        token: 'secret',
+        miot: { token: 'limited', ssecurity: 'private' },
+      }),
+      devices: async () => [{ id: 'home', name: '客厅', hardware: 'LX01', presence: 'online', miotDid: '12345678' }],
+      execute: async (_s, speaker, text) => {
+        instructions.push(speaker.id + ':' + text)
+      },
+      conversations: async (_s, _d, before = clock) => ({
+        rows: [{ time: before - 2, query: '明天天气', replies: ['晴'] }],
+        next: before - 3,
+      }),
       voice: async () => {
         imports++
         return [{ title: '夜曲', time: clock }]
@@ -158,7 +226,24 @@ test('both libraries → authenticated speaker commands → expiring GET/HEAD/Ra
   assert.deepEqual((await post('/poll', { id: qr.id })).json(), { linked: true })
   assert.equal((await post('/address', { base: 'http://127.0.0.1' })).statusCode, 400)
   await post('/address', { base: 'http://nas:23330' })
-  await app.inject({ url: api + '/devices', headers })
+  const devices = await app.inject({ url: api + '/devices', headers })
+  assert.doesNotMatch(devices.body, /12345678|limited|private|secret/)
+  assert.equal(devices.json().devices[0].textReady, true)
+  for (const text of ['   ', 'x'.repeat(101), '一\n二', {}])
+    assert.equal((await command({ action: 'text', text })).statusCode, 400)
+  assert.equal((await command({ action: 'text', text: ' 今天天气 ' })).statusCode, 200)
+  assert.deepEqual(instructions, ['home:今天天气'])
+  assert.equal((await post('/conversations', { device: 'other' })).statusCode, 409)
+  assert.equal((await post('/conversations', { device: 'home', before: -1 })).statusCode, 400)
+  assert.equal(
+    (await app.inject({ url: api + '/conversations', method: 'POST', payload: { device: 'home' } })).statusCode,
+    401,
+  )
+  const conversations = await post('/conversations', { device: 'home', before: clock - 100 })
+  assert.equal(conversations.headers['cache-control'], 'no-store')
+  assert.equal(conversations.json().next, clock - 103)
+  assert.equal(conversations.json().rows[0].query, '明天天气')
+  assert.equal((await app.inject({ url: api + '/history', headers })).json().total, 0)
   assert.equal((await command({ action: 'push', url: 'http://localhost' })).statusCode, 400)
   assert.equal((await command({ action: 'volume', volume: 101 })).statusCode, 400)
   assert.equal((await command({ action: 'pause' })).statusCode, 200)
@@ -176,7 +261,7 @@ test('both libraries → authenticated speaker commands → expiring GET/HEAD/Ra
   assert.equal(resolved[1].song.songmid, '123')
   assert.equal((await app.inject(pushed[0])).statusCode, 404)
   assert.equal((await app.inject(pushed[1])).body, 'abc')
-  await command({ action: 'status' })
+  assert.equal((await command({ action: 'status' })).json().pushedTitle, 'A')
   await command({ action: 'volume', volume: 18 })
   const get = async (path: string) => (await app.inject({ url: api + path, headers })).json()
   assert.equal((await app.inject(api + '/history')).statusCode, 401)

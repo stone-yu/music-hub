@@ -159,9 +159,25 @@
     pair = $('#speaker-pair'),
     send = $('#speaker-send')
   const note = (text) => {
+    delete $('#speaker-note').dataset.status
     $('#speaker-note').textContent = text
   }
   const api = '/api/v1/xiaoai'
+  const bar = $('#speaker-bar'),
+    dialog = $('#speaker-dialog')
+  const text = $('#speaker-text'),
+    textSend = $('#speaker-text-send'),
+    textHelp = $('#speaker-text-help')
+  const check = panel.querySelector('[data-op="status"]'),
+    recheck = $('#speaker-bar-refresh')
+  const textHint = '小爱会执行这条指令，不是朗读文字。'
+  let devices = [],
+    refreshTimer,
+    statusRequest,
+    errors = 0,
+    busy = false,
+    initialized = false,
+    loading
   let pending,
     lifetime,
     selection = 0,
@@ -182,17 +198,32 @@
     image.hidden = true
     settings.open = !linked || !savedBase
     if (!linked) {
+      stopStatus()
+      devices = []
+      bar.hidden = true
       device.replaceChildren()
       note('请先扫码连接米家账号。')
     }
   }
+  function stopStatus() {
+    ++selection
+    busy = false
+    clearTimeout(refreshTimer)
+    statusRequest?.abort()
+    statusRequest = null
+    check.disabled = recheck.disabled = false
+  }
   async function refresh() {
-    const curr = ++selection
+    stopStatus()
+    const curr = selection
+    bar.hidden = true
+    devices = []
     device.replaceChildren()
     controls.hidden = true
     note('正在读取音箱…')
-    const { devices } = await fetchJSON(api + '/devices', { signal: lifetime.signal })
+    const data = await fetchJSON(api + '/devices')
     if (curr !== selection) return
+    devices = data.devices
     for (const d of devices)
       device.add(
         new Option([d.name, d.hardware, d.presence === 'offline' ? '离线' : ''].filter(Boolean).join(' · '), d.id),
@@ -210,13 +241,122 @@
     choose()
   }
   function choose() {
-    selection++
+    stopStatus()
+    const chosen = devices.find((d) => d.id === device.value)
+    if (!chosen) return
+    errors = 0
+    busy = false
     try {
       localStorage.setItem('hub-speaker', device.value)
     } catch {}
-    volume.disabled = true
-    level.textContent = '—'
-    run(() => control('status'))
+    text.value = ''
+    text.disabled = textSend.disabled = !chosen.textReady
+    textHelp.textContent = chosen.textReady
+      ? textHint
+      : chosen.textIssue || '此设备暂不能发送指令，请在下方重新扫码授权。'
+    $('#speaker-bar-device').textContent = chosen.name
+    bar.hidden = false
+    renderStatus(null, '查询中…')
+    queryStatus(true)
+  }
+  function formatTime(ms) {
+    if (!Number.isFinite(ms) || ms < 0) return '--:--'
+    const seconds = Math.floor(ms / 1000)
+    return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
+  }
+  function renderStatus(data, state) {
+    const track = data?.title
+      ? [data.title, data.artist].filter(Boolean).join(' · ')
+      : data?.pushedTitle
+        ? `最近推送：${data.pushedTitle}`
+        : data
+          ? '未上报曲名'
+          : '小爱音箱'
+    const time = `${formatTime(data?.position)} / ${formatTime(data?.duration || null)}`
+    const hasVolume = Number.isInteger(data?.volume) && data.volume >= 0 && data.volume <= 100
+    for (const part of ['speaker-', 'speaker-bar-']) {
+      $(`#${part}state`).textContent = state
+      $(`#${part}track`).textContent = track
+      $(`#${part}time`).textContent = time
+    }
+    const progress = $('#speaker-progress')
+    progress.max = data?.duration > 0 ? data.duration : 1
+    progress.value = data?.duration > 0 ? Math.max(0, data.position || 0) : 0
+    const volumeText = hasVolume ? `${data.volume}%` : '—'
+    $('#speaker-bar-volume').textContent = `音量 ${volumeText}`
+    if (!volume.matches(':active')) {
+      level.textContent = volumeText
+      volume.disabled = !hasVolume
+      volume.value = hasVolume ? data.volume : 0
+    }
+    $('#speaker-updated').textContent = data
+      ? `设备反馈 · ${new Date().toLocaleTimeString()}${!hasVolume ? ' · 未上报音量' : ''}`
+      : ''
+  }
+  function scheduleStatus(delay, manual = false) {
+    clearTimeout(refreshTimer)
+    if (!bar.hidden && !document.hidden && !busy) refreshTimer = setTimeout(() => queryStatus(manual), delay)
+  }
+  async function queryStatus(manual = false) {
+    if (bar.hidden || busy || statusRequest || document.hidden) return
+    clearTimeout(refreshTimer)
+    const request = (statusRequest = new AbortController())
+    check.disabled = recheck.disabled = true
+    if (manual && !pair.disabled) note('正在查询音箱状态…')
+    let delay = 30000
+    try {
+      const data = await post('/control', { device: device.value, action: 'status' }, request.signal)
+      if (request.signal.aborted) return
+      const state = Number.isInteger(data.status)
+        ? ['已停止', '播放中', '已暂停', '空闲'][data.status] || `设备状态 ${data.status}`
+        : ''
+      if (!state) throw new Error('设备未返回有效的播放状态')
+      const fetched =
+        data.fetched === true
+          ? ' · 已收到音箱取流请求'
+          : data.fetched === false
+            ? ' · 尚未取流，请检查地址和推流方式'
+            : ''
+      if (!pair.disabled && (manual || errors || $('#speaker-note').dataset.status)) {
+        note(`${state}${fetched}${!savedBase ? ' · 推送前请先保存取歌地址' : ''}`)
+        $('#speaker-note').dataset.status = '1'
+      }
+      errors = 0
+      renderStatus(data, state)
+      delay = data.status === 1 ? 6000 : 30000
+    } catch (e) {
+      if (request.signal.aborted) return
+      errors++
+      renderStatus(null, '查询失败')
+      $('#speaker-updated').textContent = `${e.message} · ${errors >= 3 ? '已暂停刷新，请手动重试' : '稍后自动重试'}`
+      if (!pair.disabled) note(`查询失败：${e.message}`)
+    } finally {
+      if (statusRequest === request) {
+        statusRequest = null
+        check.disabled = recheck.disabled = false
+        if (errors < 3) scheduleStatus(delay)
+      }
+    }
+  }
+  function initialize() {
+    if (loading) return loading
+    loading = (async () => {
+      const res = await fetch(api, { cache: 'no-store' })
+      if (!res.ok)
+        throw new Error(
+          res.status === 403 || res.status === 401 ? '请先使用网页登录并开启鉴权。' : '暂时无法读取音箱配置。',
+        )
+      const state = await res.json()
+      savedBase = state.base
+      base.value =
+        savedBase || (!['localhost', '127.0.0.1', '[::1]'].includes(location.hostname) ? location.origin : '')
+      showLink(state.linked)
+      if (paired) await refresh()
+      initialized = true
+    })().finally(() => {
+      loading = null
+    })
+    return loading
   }
   async function run(fn) {
     const signal = lifetime.signal
@@ -228,47 +368,48 @@
   }
   function openSpeaker(song) {
     lifetime = new AbortController()
-    const signal = lifetime.signal
     pending = song
-    controls.hidden = true
-    $('#speaker-devices').hidden = true
     $('#speaker-pending').hidden = !song
     $('#speaker-pending strong').textContent = song?.label || ''
     if (song) {
       dialog.append(panel)
       dialog.showModal()
     } else $('#speaker-page').append(panel)
-    note('正在读取配置…')
-    run(async () => {
-      const state = await fetchJSON(api, { signal })
-      if (signal.aborted) return
-      savedBase = state.base
-      base.value =
-        savedBase || (!['localhost', '127.0.0.1', '[::1]'].includes(location.hostname) ? location.origin : '')
-      showLink(state.linked)
-      if (paired) await refresh()
-    })
+    if (!initialized) {
+      note('正在读取配置…')
+      run(initialize)
+    } else if (!paired) showLink(false)
+    else if (device.value && (errors || $('#speaker-state').textContent === '查询中…')) queryStatus(true)
   }
-  const dialog = $('#speaker-dialog')
   $('#speaker-close').onclick = () => dialog.close()
   function leaveSpeaker() {
-    selection++
     lifetime?.abort()
     image.hidden = true
     pair.disabled = false
   }
-  dialog.onclose = () => { if (dialog.contains(panel)) leaveSpeaker() }
+  dialog.onclose = () => {
+    if (dialog.contains(panel)) leaveSpeaker()
+  }
   window.syncSpeakerPage = (active) => {
     if (dialog.open) dialog.close()
     leaveSpeaker()
     if (active) openSpeaker(null)
   }
   if ($('#view-xiaoai').classList.contains('active')) openSpeaker(null)
+  else initialize().catch(() => {}) // Optional: never show a login or connection error on unrelated pages.
+  $('#speaker-bar-open').onclick = () => openSection('xiaoai', 0)
+  recheck.onclick = () => queryStatus(true)
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) clearTimeout(refreshTimer)
+    else if (errors < 3) queryStatus()
+  })
   $('#speaker-search').onclick = () => {
     openSection('home', 0)
     input.focus()
   }
-  $('#speaker-refresh').onclick = () => run(refresh)
+  $('#speaker-refresh').onclick = () => {
+    if (!loading) run(refresh)
+  }
   device.onchange = choose
   $('#speaker-address').onsubmit = (e) => {
     e.preventDefault()
@@ -312,39 +453,54 @@
     run(async () => {
       if (!confirm('解除小米账号绑定？现有取歌链接也将失效。')) return
       await post('/unlink')
-      selection++
       showLink(false)
     })
   async function control(action, extra = {}) {
-    const curr = ++selection
-    const response = await post('/control', { device: device.value, action, ...extra })
-    if (curr !== selection) return
-    if (action === 'status') {
-      const text = ['已停止', '播放中', '已暂停', '空闲'][response.status] || '未知状态'
-      note(
-        text +
-          (!savedBase
-            ? ' · 推送前请先保存取歌地址'
-            : response.fetched === true
-              ? ' · 已收到音箱取流请求'
-              : response.fetched === false
-                ? ' · 尚未取流，请检查地址和推流方式'
-                : ''),
-      )
-      if (Number.isInteger(response.volume)) {
-        volume.value = response.volume
-        level.textContent = response.volume
-        volume.disabled = false
+    if (action === 'status') return queryStatus(true)
+    if (busy) throw new Error('正在发送上一条指令，请稍后重试')
+    stopStatus()
+    const curr = selection
+    busy = true
+    let success = false
+    try {
+      await post('/control', { device: device.value, action, ...extra })
+      if (curr !== selection) return
+      success = true
+      if (action === 'text') {
+        text.value = ''
+        textHelp.textContent = '指令已发送，执行结果以音箱反馈为准。'
       }
-    } else {
       note(action === 'push' ? '已发送，等待音箱取流…' : '指令已发送')
-      setTimeout(
-        () => {
-          if (curr === selection && !lifetime.signal.aborted) run(() => control('status'))
-        },
-        action === 'push' ? 2500 : 650,
-      )
+    } catch (e) {
+      if (curr !== selection) return
+      if (action === 'text') textHelp.textContent = `指令发送失败：${e.message}`
+      throw e
+    } finally {
+      if (curr === selection) {
+        busy = false
+        scheduleStatus(action === 'push' || action === 'text' ? 2500 : 650, success)
+      }
     }
+  }
+  $('#speaker-command').onsubmit = (e) => {
+    e.preventDefault()
+    const command = text.value.trim()
+    if (text.disabled || textSend.disabled) return
+    if (!command || command.length > 100) {
+      textHelp.textContent = '请输入 1 到 100 字的指令。'
+      return
+    }
+    run(async () => {
+      textSend.disabled = text.disabled = true
+      textHelp.textContent = '正在发送…'
+      const selected = devices.find((d) => d.id === device.value)
+      try {
+        await control('text', { text: command })
+      } finally {
+        if (devices.includes(selected) && device.value === selected.id)
+          textSend.disabled = text.disabled = !selected.textReady
+      }
+    })
   }
   send.onclick = () =>
     run(async () => {
@@ -364,7 +520,7 @@
     })
   for (const btn of panel.querySelectorAll('[data-op]')) btn.onclick = () => run(() => control(btn.dataset.op))
   volume.oninput = () => {
-    level.textContent = volume.value
+    level.textContent = `${volume.value}%`
   }
   volume.onchange = () => run(() => control('volume', { volume: Number(volume.value) }))
 })()

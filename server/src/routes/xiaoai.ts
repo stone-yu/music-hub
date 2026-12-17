@@ -10,13 +10,15 @@ import { Mina, playCommand, SpeakerError, type Pairing, type Session, type Speak
 import { readMedia, resolveMedia, type Track, type Media } from '../core/xiaoai/media.js'
 import { library } from '../core/library/cache.js'
 import { speakerHistory, type Filter } from '../core/xiaoai/history.js'
+import { supportsText } from '../core/xiaoai/miot.js'
 
 const key = () => randomBytes(24).toString('hex')
 const api = '/api/v1/xiaoai'
 type State = { base: string; session?: Session }
 type Options = {
   dir?: string
-  mina?: Pick<Mina, 'start' | 'poll' | 'devices' | 'command'> & Partial<Pick<Mina, 'voice'>>
+  mina?: Pick<Mina, 'start' | 'poll' | 'devices' | 'command'> &
+    Partial<Pick<Mina, 'voice' | 'conversations' | 'execute'>>
   search?: typeof searchService.searchAggregate
   resolve?: typeof resolveMedia
   read?: typeof readMedia
@@ -74,6 +76,7 @@ export async function xiaoaiRoutes(app: FastifyInstance, options: Options = {}) 
     },
   }
   type Ticket = {
+    pushedTitle?: string
     media: Media
     device: string
     until: number
@@ -94,6 +97,7 @@ export async function xiaoaiRoutes(app: FastifyInstance, options: Options = {}) 
   }
   async function status(session: Session, device: string, ticket?: Ticket) {
     const res = await mina.command(session, device, { method: 'player_get_play_status', message: {} })
+    if (session !== state.session) throw new SpeakerError('账号已变更，请刷新设备')
     if (ticket && !ticket.ended && [...tickets.values()].includes(ticket) && res.status !== undefined) {
       const label = ['已停止', '播放中', '已暂停', '空闲'][res.status] || '未知'
       if (ticket.fetched && res.status === 1) ticket.playing = true
@@ -245,6 +249,22 @@ export async function xiaoaiRoutes(app: FastifyInstance, options: Options = {}) 
       if (state.session) history.clear(state.session.uid)
       return { ok: true }
     })
+    panel.post<{ Body: { device: string; before?: number } }>(
+      api + '/conversations',
+      { bodyLimit: 1024 },
+      async (req, reply) => {
+        const session = state.session,
+          speaker = speakers.find((d) => d.id === req.body?.device)
+        if (!session || !speaker || !mina.conversations)
+          return reply.code(409).send({ error: '请连接小米账号并刷新设备' })
+        const before = req.body.before ?? now()
+        if (!Number.isSafeInteger(before) || before <= 0 || before > now())
+          return reply.code(400).send({ error: '无效的对话时间' })
+        const result = await mina.conversations(session, speaker, before)
+        if (session !== state.session) throw new SpeakerError('账号已变更，请重新选择音箱')
+        return result
+      },
+    )
     panel.post<{ Body: { device: string; confirm: boolean } }>(api + '/voice/import', async (req, reply) => {
       const session = state.session,
         speaker = speakers.find((d) => d.id === req.body?.device)
@@ -289,7 +309,22 @@ export async function xiaoaiRoutes(app: FastifyInstance, options: Options = {}) 
       const devices = await mina.devices(session)
       if (session !== state.session) throw new SpeakerError('账号已变更，请刷新设备')
       speakers = devices
-      return { devices }
+      return {
+        devices: devices.map(({ id, name, hardware, presence, miotDid }) => ({
+          id,
+          name,
+          hardware,
+          presence,
+          textReady: !!session.miot && !!miotDid && supportsText(hardware),
+          textIssue: !supportsText(hardware)
+            ? '此型号暂不支持文字指令。'
+            : !miotDid
+              ? '未获取到米家设备编号，请刷新设备。'
+              : !session.miot
+                ? '请在下方重新扫码，授权米家文字指令。'
+                : undefined,
+        })),
+      }
     })
     type Action = {
       device: string
@@ -299,6 +334,7 @@ export async function xiaoaiRoutes(app: FastifyInstance, options: Options = {}) 
       ref?: string
       mode?: string
       searchAt?: number
+      text?: string
     }
     panel.post<{ Body: Action }>(api + '/control', { bodyLimit: 2048 }, async (req, reply) => {
       const { device, action, volume, navId, ref, mode = 'auto' } = req.body || {}
@@ -312,12 +348,21 @@ export async function xiaoaiRoutes(app: FastifyInstance, options: Options = {}) 
         return {
           ...(await status(session, device, ticket)),
           fetched: ticket?.fetched ?? null,
+          pushedTitle: ticket?.fetched && !ticket.ended ? ticket.pushedTitle : undefined,
         }
       }
       if (active.has(device)) return reply.code(409).send({ error: '音箱正在处理上一条指令' })
       active.add(device)
       let trace: string | undefined
       try {
+        if (action === 'text') {
+          const text = typeof req.body.text === 'string' ? req.body.text.trim() : ''
+          if (!text || text.length > 100 || /[\u0000-\u001f\u007f]/.test(text))
+            return reply.code(400).send({ error: '请输入 1 至 100 字的单行指令' })
+          if (!mina.execute || !session.miot) throw new SpeakerError('请重新扫码授权米家文字指令')
+          await mina.execute(session, speaker, text)
+          return { ok: true }
+        }
         if (['play', 'pause', 'stop'].includes(action)) {
           const result = await mina.command(session, device, {
             method: 'player_play_operation',
@@ -371,7 +416,8 @@ export async function xiaoaiRoutes(app: FastifyInstance, options: Options = {}) 
         const command = playCommand(speaker.hardware, `${current.base}/speaker-media/${token}.mp3`, mode)
         history.record(trace, '生成单曲临时链接 · 1 小时')
         history.record(trace, `请求小米云 · ${command.method}`)
-        const next = { media, device, until: now() + 3600000, fetched: false, trace, attempts: 0 }
+        const pushedTitle = [local?.title || net?.name, local?.artist || net?.singer].filter(Boolean).join(' · ')
+        const next = { media, device, until: now() + 3600000, fetched: false, trace, attempts: 0, pushedTitle }
         tickets.set(token, next)
         try {
           await mina.command(session, device, command)
