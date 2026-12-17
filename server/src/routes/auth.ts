@@ -74,6 +74,8 @@ export function registerAuthGuard(app: any): void {
   app.addHook('onRequest', async (req: FastifyRequest, reply: FastifyReply) => {
     const url = (req.raw.url ?? '').split('?')[0]!
     if (PUBLIC_PATHS.has(url)) return
+    // A speaker has no web session. Only the exact ticket route verifies its own capability.
+    if (req.routeOptions.url === '/speaker-media/:ticket.mp3' && (req.method === 'GET' || req.method === 'HEAD')) return
     if (config.auth.enabled && validateSession(getToken(req))) return
     if (verifyApiKey(getApiKey(req))) {
       keyCalls.add(req)

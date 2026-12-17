@@ -22,6 +22,7 @@ import { playlistSquareRoutes } from './routes/playlist-square.js'
 import { previewRoutes } from './routes/preview.js'
 import { rankRoutes } from './routes/ranks.js'
 import { radioRoutes } from './routes/radio.js'
+import { xiaoaiRoutes } from './routes/xiaoai.js'
 import { authRoutes, registerAuthGuard, isKeyCall, canViewApiRecords } from './routes/auth.js'
 import { registerApiConsole } from './routes/api-console.js'
 import { createRateLimiter } from './core/rate-limit.js'
@@ -89,6 +90,7 @@ async function main(): Promise<void> {
   await app.register(previewRoutes)
   await app.register(rankRoutes)
   await app.register(radioRoutes)
+  await app.register(xiaoaiRoutes)
 
   // Web 后台静态资源（web/ 目录），放最后避免抢占 /api 路由
   await app.register(fastifyStatic, {

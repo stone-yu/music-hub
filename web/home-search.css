@@ -1,0 +1,50 @@
+#home-recommend[hidden], #hub-results[hidden], #speaker-panel [hidden], .hub-tools [hidden] { display:none !important }
+.hub-tools { display:flex; align-items:center; gap:10px; min-width:0; margin-bottom:14px; }
+.hub-tools strong, .hub-copy > * { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.hub-tools button, #hub-results button, #speaker-panel button, #speaker-panel select, #speaker-base, #hub-platform {
+  border:1px solid var(--border); border-radius:10px; color:var(--text); background:var(--card); padding:7px 12px; font-size:13px; min-height:36px; cursor:pointer; white-space:nowrap;
+}
+.hub-tools button:hover, #hub-results button:hover, #speaker-panel button:hover { background:var(--hover); }
+#view-home > .hub-tools:has(#hub-back[hidden]) { display:none; }
+#speaker-page { max-width:720px; padding:clamp(14px,2vw,24px); border-radius:16px; border:1px solid var(--border); background:var(--card); font-size:14px; }
+#speaker-page #speaker-note { margin-top:0; }
+#speaker-page summary { font-weight:600; }
+#speaker-page #speaker-controls .hub-tools { gap:12px; margin:18px 0; }
+#speaker-search { background:none; border:none; color:var(--accent); cursor:pointer; padding:14px 0; font-size:14px; }
+#hub-results { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:clamp(18px,3vw,48px); align-items:start; }
+#hub-results h2, #speaker-heading { display:flex; align-items:center; gap:10px; font-size:18px; font-weight:650; min-height:38px; margin:0 0 8px; }
+#hub-platform, #speaker-close { margin-left:auto; }
+#hub-results small, #speaker-panel small, .hub-message { font-size:12px; font-weight:400; color:var(--text-muted); }
+.hub-track { display:flex; gap:10px; align-items:center; padding:8px 0; border-bottom:1px solid var(--border); }
+#hub-results .hub-local { display:flex; align-items:center; flex:1; min-width:0; text-align:left; gap:12px; padding:4px; border:none; background:transparent; }
+.hub-art { width:44px; height:44px; flex:none; position:relative; border-radius:8px; overflow:hidden; display:grid; place-items:center; background:var(--accent-soft); color:var(--accent); font-size:22px; }
+.hub-art img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
+.hub-local:is(:hover,:focus-visible) .hub-art:after { content:'▶'; background:#0008; position:absolute; inset:0; display:grid; place-items:center; color:white; font-size:15px; }
+.hub-copy { display:grid; gap:4px; min-width:0; }
+.hub-copy strong { font-size:14px; font-weight:600; }
+#hub-results .hub-push, #hub-results .hub-more { color:var(--accent); background:var(--accent-soft); border:none; }
+.hub-more { width:100%; margin-top:10px; }
+#speaker-dialog { box-sizing:border-box; width:min(430px,94vw); max-height:88dvh; padding:22px; background:var(--card); color:var(--text); border:1px solid var(--border); border-radius:20px; box-shadow:0 16px 55px #0002; font-size:14px; }
+#speaker-dialog::backdrop { background:#11182766; }
+#speaker-panel .hub-tools { margin:12px 0; }
+#speaker-panel .hub-tools:first-child, #speaker-heading { margin-top:0; }
+#speaker-panel input, #speaker-panel select { flex:1; min-width:0; width:0; accent-color:var(--accent); }
+#speaker-panel :disabled { opacity:.55; cursor:default; }
+#speaker-note, #speaker-pending { border-radius:12px; padding:12px; background:var(--bg-soft); line-height:1.5; overflow-wrap:anywhere; }
+#speaker-pending { display:flex; align-items:center; gap:10px; background:var(--accent-soft); }
+#speaker-panel #speaker-send { margin-left:auto; color:var(--card); background:var(--accent); }
+#speaker-settings { border-top:1px solid var(--border); padding-top:14px; margin-top:18px; }
+#speaker-settings summary { cursor:pointer; color:var(--accent); }
+#speaker-address { margin-top:16px; }
+#speaker-base { cursor:text; }
+#speaker-qr { display:block; margin:12px auto; }
+@media (max-width: 960px) {
+  #hub-results { grid-template-columns:minmax(0,1fr); }
+  #hub-nav, #hub-net { max-height:44dvh; overflow:auto; }
+  #hub-results h2 { font-size:16px; }
+  #speaker-dialog { padding:15px; }
+  #speaker-controls .hub-tools { flex-wrap:wrap; gap:6px; }
+  #speaker-controls button { flex:auto; }
+  .hub-track { gap:6px; }
+  #speaker-panel button, #hub-results .hub-push { min-height:40px; padding-inline:10px; }
+}

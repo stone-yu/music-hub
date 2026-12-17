@@ -217,6 +217,7 @@ const navigation = {
   search: [['热歌','search','3778678','hot'],['飙升','search','19723756','trending'],['原创','search','2884035','original'],['歌单','playlists','','playlists']],
   tasks: [['全部','tasks','all'],['处理','tasks','active'],['失败','tasks','failed'],['完成','tasks','done']],
   sources: [['音源管理','sources','','manage']],
+  xiaoai: [['设备与播放','xiaoai','','devices'],['使用记录','speaker-log','history'],['歌曲流转','speaker-log','traces']],
   api: [['API 列表','api-list','','endpoints'],['APPKEY','api-key','','appkey'],['调用记录','api-calls','','calls'],['客户端接入','api-guide','','guide']],
   settings: [['曲库','settings','library'],['下载','settings','download'],['刮削','settings','scrape'],['通用','settings','general']],
 }
@@ -264,6 +265,7 @@ const sectionHeadings = {
   settings: ['MAKE IT YOURS', '系统设置', '连接你的曲库，安排音乐的归处。'],
   api: ['DEVELOPER TOOLS', '系统API', '查看接口、管理应用密钥与调用记录。'],
   sources: ['MUSIC SOURCES', '三方音源', '管理用于搜索、试听和下载的音源。'],
+  xiaoai: ['XIAOAI SPEAKER', '小爱音箱', '连接米家账号，选择音箱并控制播放。'],
 }
 const searchPanes = {
   'view-home': 'library-entry-search', 'view-lib-songs': 'top-search-songs',
@@ -290,11 +292,8 @@ $('#library-entry-search').addEventListener('submit', event => {
   event.preventDefault()
   const query = $('#library-entry-keyword').value.trim()
   if (!query) return
-  clearTimeout(libSongsFilterTimer)
-  $('#lib-songs-keyword').value = libSongsKeyword = query
   rememberLibrarySearch(query)
-  openLibraryView('lib-songs')
-  $('#lib-songs-keyword').focus()
+  window.searchMusicHub(query)
 })
 $('#top-search-shortcut').textContent = /Mac/.test(navigator.platform) ? '⌘ F' : 'Ctrl F'
 document.addEventListener('keydown', event => {
@@ -322,6 +321,8 @@ function openSection(section, index = lastChild[section], record = true) {
   const [label, view, sub] = navigation[section][index]; currentSub = sub || ''
   if (view !== 'api-key') clearApiKeyPanel()
   drawRail(section,index); $$('.view').forEach(v => v.classList.toggle('active',v.id === 'view-'+view))
+  window.syncSpeakerPage?.(view === 'xiaoai')
+  window.speakerLog?.(view === 'speaker-log' ? sub : '')
   updateTopSearch()
   if (view === 'home') loadHome()
   if (view === 'groups') loadGroups(sub,label)

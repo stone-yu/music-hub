@@ -1,0 +1,246 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { Mina, playCommand } from '../src/core/xiaoai/mina.js'
+import Fastify from 'fastify'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createHash } from 'node:crypto'
+
+const dir = mkdtempSync(join(tmpdir(), 'musichub-xiaoai-'))
+process.env.CONFIG_DIR = process.env.DATA_DIR = dir
+const { publicAddress } = await import('../src/core/xiaoai/media.js')
+
+test('Mina: QR exchange preserves numeric nonce and sends only service credentials to device APIs', async () => {
+  const calls: string[] = []
+  const client = new Mina(async (input, init) => {
+    const url = new URL(String(input))
+    calls.push(url.pathname)
+    const cookie = new Headers(init?.headers).get('cookie') || ''
+    if (url.pathname === '/pass/serviceLogin' && url.searchParams.get('sid') === 'mijia')
+      return Response.json({ _sign: 'a', qs: 'b', callback: 'c' })
+    if (url.pathname === '/longPolling/loginUrl')
+      return Response.json({ qr: 'https://account.xiaomi.com/qr', lp: 'https://account.xiaomi.com/poll' })
+    if (url.pathname === '/poll') return Response.json({ userId: 123, passToken: 'private' })
+    if (url.searchParams.get('sid') === 'micoapi') {
+      assert.match(cookie, /passToken=private/)
+      return new Response(
+        '&&&START&&&{"code":0,"location":"https://api2.mina.mi.com/sts","nonce":1234567890123456789,"ssecurity":"abc"}',
+      )
+    }
+    assert.doesNotMatch(cookie, /private/)
+    if (url.pathname === '/sts') {
+      assert.equal(
+        url.searchParams.get('clientSign'),
+        createHash('sha1').update('nonce=1234567890123456789&abc').digest('base64'),
+      )
+      return new Response('', { status: 302, headers: { 'set-cookie': 'serviceToken=limited; Path=/' } })
+    }
+    assert.match(cookie, /serviceToken=limited/)
+    return Response.json({ code: 0, data: [{ deviceID: 'a', alias: '书房', hardware: 'LX05', miotDID: 'secret' }] })
+  })
+  const qr = await client.start()
+  const session = await client.poll(qr)
+  assert.ok(session)
+  assert.doesNotMatch(JSON.stringify(session), /private/)
+  const devices = await client.devices(session)
+  assert.equal(devices[0]?.name, '书房')
+  assert.doesNotMatch(JSON.stringify(devices), /secret/)
+  assert.equal(calls.at(-1), '/admin/v2/device_list')
+})
+
+test('model-specific pushes use the exact ticket, cloud and device failures are not success', async () => {
+  const url = 'http://nas/play/abc'
+  const music = playCommand('LX05', url)
+  assert.equal(music.method, 'player_play_music')
+  assert.equal(JSON.parse(String(music.message.music)).payload.audio_items[0].stream.url, url)
+  assert.equal(playCommand('other', url).message.url, url)
+  for (const result of [{ code: 1 }, { code: 0, data: { code: 2 } }]) {
+    const client = new Mina(async () => Response.json(result))
+    await assert.rejects(client.command({ uid: '1', token: 'token', did: 'test' }, 'x', music))
+  }
+})
+
+test('network music relay excludes internal addresses', () => {
+  for (const host of ['127.0.0.1', '10.1.1.1', '::ffff:192.168.1.1', '::1', '169.254.169.254', 'fc00::1'])
+    assert.equal(publicAddress(host), false)
+  assert.equal(publicAddress('1.1.1.1'), true)
+})
+
+test('resolve exact provider version with quality fallback; Navidrome requests MP3, no filesystem fallback', async (t) => {
+  const { sourceEngine } = await import('../src/core/source-engine/index.js')
+  const { library } = await import('../src/core/library/cache.js')
+  const { navidromeClient } = await import('../src/core/navidrome/client.js')
+  const { resolveMedia, readMedia } = await import('../src/core/xiaoai/media.js')
+  const song = { songmid: 'original-id', name: 'original' } as any
+  const attempts: string[] = []
+  t.mock.method(sourceEngine, 'list', () => [
+    { id: 's', status: 'ready', enabled: true, sources: { wy: { qualitys: ['128k', '320k'] } } },
+  ])
+  t.mock.method(
+    sourceEngine,
+    'getMusicUrlExact',
+    async (_: string, platform: string, info: object, quality: string) => {
+      attempts.push([platform, info === song, quality].join(':'))
+      return quality === '320k' ? 'http://127.0.0.1/private' : 'https://cdn.example.com/track.mp3'
+    },
+  )
+  const net = await resolveMedia({ kind: 'net', platform: 'wy', song })
+  assert.equal(net.url, 'https://cdn.example.com/track.mp3')
+  assert.deepEqual(attempts, ['wy:true:320k', 'wy:true:128k'])
+  await assert.rejects(readMedia({ ...net, url: 'http://[::1]/private' }), /取流失败/)
+  t.mock.getter(navidromeClient, 'configured', () => true)
+  t.mock.method(library, 'peekSong', (id: string) => (id === 'local' ? { suffix: 'flac' } : undefined))
+  t.mock.method(navidromeClient, 'streamUrl', (id: string) => 'http://navidrome/rest/stream?id=' + id)
+  const local = await resolveMedia({ kind: 'nav', id: 'local' })
+  assert.equal(new URL(local.url).searchParams.get('format'), 'mp3')
+  assert.equal(local.online, false)
+  await assert.rejects(resolveMedia({ kind: 'nav', id: 'missing' }))
+})
+
+test('both libraries → authenticated speaker commands → expiring GET/HEAD/Range without browser credentials', async (t) => {
+  const { registerAuthGuard } = await import('../src/routes/auth.js')
+  const { createSession } = await import('../src/core/auth/index.js')
+  const { xiaoaiRoutes } = await import('../src/routes/xiaoai.js')
+  const app = Fastify()
+  let imports = 0
+  t.after(() => app.close())
+  registerAuthGuard(app)
+  let clock = Date.now()
+  const pushed: string[] = []
+  const commands: any[] = []
+  const resolved: any[] = []
+  await app.register(xiaoaiRoutes, {
+    dir,
+    now: () => clock,
+    mina: {
+      start: async () => ({ did: 'test', image: 'mock', pollUrl: 'secret', expires: clock + 5000 }),
+      poll: async () => ({ uid: '1', did: 'test', token: 'secret' }),
+      devices: async () => [{ id: 'home', name: '客厅', hardware: 'X', presence: 'online' }],
+      voice: async () => {
+        imports++
+        return [{ title: '夜曲', time: clock }]
+      },
+      command: async (_s, _d, cmd) => {
+        commands.push(cmd)
+        if (cmd.method === 'player_get_play_status')
+          return { status: 1, position: 9000, duration: 210000, volume: 10 }
+        if (cmd.message.url) pushed.push(new URL(String(cmd.message.url)).pathname)
+        return { ok: true }
+      },
+    },
+    search: async (keyword) => ({
+      keyword,
+      page: 1,
+      results: [{ platform: 'kw', ok: true, total: 1, list: [{ songmid: '123', name: 'A' } as any] }],
+    }),
+    resolve: async (track) => {
+      resolved.push(track)
+      return { valid: () => true, online: track.kind === 'net', url: 'http://private/?token=secret', suffix: 'mp3' }
+    },
+    read: async (_, init) =>
+      new Headers(init?.headers).has('range')
+        ? new Response('ab', { status: 206, headers: { 'content-range': 'bytes 0-1/3' } })
+        : new Response('abc'),
+  })
+  const api = '/api/v1/xiaoai'
+  const headers = { cookie: `ro_sess=${createSession()}`, 'x-musichub-speaker': '1' }
+  const post = (endpoint: string, payload: object) =>
+    app.inject({ method: 'POST', url: api + endpoint, headers, payload })
+  const command = (value: object) => post('/control', { device: 'home', ...value })
+  assert.equal((await app.inject(api)).statusCode, 401)
+  assert.equal(
+    (await app.inject({ url: api + '/qr', method: 'POST', headers: { cookie: headers.cookie } })).statusCode,
+    403,
+  )
+  const qr = (await post('/qr', {})).json()
+  assert.ok(qr.id && !qr.pollUrl)
+  assert.deepEqual((await post('/poll', { id: qr.id })).json(), { linked: true })
+  assert.equal((await post('/address', { base: 'http://127.0.0.1' })).statusCode, 400)
+  await post('/address', { base: 'http://nas:23330' })
+  await app.inject({ url: api + '/devices', headers })
+  assert.equal((await command({ action: 'push', url: 'http://localhost' })).statusCode, 400)
+  assert.equal((await command({ action: 'volume', volume: 101 })).statusCode, 400)
+  assert.equal((await command({ action: 'pause' })).statusCode, 200)
+  assert.equal(commands[0].message.action, 'pause')
+  assert.equal((await command({ action: 'push', navId: 'one' })).statusCode, 200)
+  assert.deepEqual(resolved[0], { kind: 'nav', id: 'one' })
+  assert.doesNotMatch(JSON.stringify(commands), /private|secret/)
+  assert.equal((await app.inject({ method: 'HEAD', url: pushed[0] })).statusCode, 200)
+  const part = await app.inject({ url: pushed[0], headers: { range: 'bytes=0-1' } })
+  assert.equal(part.statusCode, 206)
+  assert.equal(part.body, 'ab')
+  const ref = (await app.inject({ url: '/api/v1/home/network?keyword=A', headers })).json().results[0].list[0].ref
+  const pushedNet = await command({ action: 'push', ref, searchAt: clock - 500 })
+  assert.equal(pushedNet.statusCode, 200)
+  assert.equal(resolved[1].song.songmid, '123')
+  assert.equal((await app.inject(pushed[0])).statusCode, 404)
+  assert.equal((await app.inject(pushed[1])).body, 'abc')
+  await command({ action: 'status' })
+  await command({ action: 'volume', volume: 18 })
+  const get = async (path: string) => (await app.inject({ url: api + path, headers })).json()
+  assert.equal((await app.inject(api + '/history')).statusCode, 401)
+  const list = await get('/history?q=A&kind=web')
+  assert.equal(list.total, 1, JSON.stringify(list))
+  assert.equal(list.rows[0].id, pushedNet.json().trace)
+  assert.equal(list.rows[0].position, 9000)
+  assert.equal((await get('/history?device=other')).total, 0)
+  assert.equal((await get('/history?from=' + (clock + 1))).total, 0)
+  const detail = await get('/history/' + list.rows[0].id)
+  assert.match(JSON.stringify(detail), /首页搜索.*网络搜索.*临时链接.*小米云接受.*GET.*设备反馈.*18%/)
+  assert.doesNotMatch(JSON.stringify(detail), /secret|private|speaker-media|https?:/)
+  assert.equal((await post('/voice/import', { device: 'home' })).statusCode, 400)
+  assert.equal(imports, 0)
+  for (const added of [1, 0])
+    assert.equal((await post('/voice/import', { device: 'home', confirm: true })).json().added, added)
+  assert.equal((await get('/history?kind=voice')).total, 1)
+  clock += 3600001
+  assert.equal((await app.inject(pushed[1])).statusCode, 404)
+  assert.equal((await command({ action: 'push', ref })).statusCode, 410)
+  assert.equal((await get('/history')).rows[0].result, '推送失败')
+  await post('/history/clear', {})
+  assert.equal((await get('/history')).total, 0)
+  await command({ action: 'push', navId: 'two' })
+  await post('/unlink', {})
+  assert.equal((await app.inject(pushed[2])).statusCode, 404)
+  assert.equal((await get('/history')).total, 0)
+})
+
+test('optional import discards unrelated conversation, replies and full commands', async () => {
+  const client = new Mina(async () =>
+    Response.json({
+      code: 0,
+      data: JSON.stringify({
+        records: [
+          { query: '明天天气', time: 1 },
+          { query: '播放新闻', time: 2 },
+          { query: '小爱同学，播放晴天', time: 3, answers: [{ tts: { text: 'private' } }] },
+        ],
+      }),
+    }),
+  )
+  assert.deepEqual(
+    await client.voice(
+      { uid: '1', token: 'test', did: 'dummy' },
+      { id: 'x', hardware: 'LX05', presence: 'online', name: '客厅' },
+    ),
+    [{ time: 3, title: '晴天' }],
+  )
+})
+
+test('trace history survives reopening, isolates accounts, and expires after 90 days', async () => {
+  const { speakerHistory } = await import('../src/core/xiaoai/history.js')
+  let clock = Date.now()
+  const speaker = { id: 's', name: '书房', hardware: 'LX05', presence: 'online' }
+  const original = speakerHistory(() => clock)
+  const id = original.begin('alice', speaker, 'Navidrome', '晴天', '周杰伦')
+  original.record(id, '取链失败 · https://example.com/private?token=secret', '推送失败', true)
+  const reopened = speakerHistory(() => clock)
+  assert.equal(reopened.detail('alice', id)?.result, '推送失败')
+  assert.doesNotMatch(JSON.stringify(reopened.detail('alice', id)), /secret|example/)
+  assert.equal(reopened.detail('bob', id), undefined)
+  assert.equal(reopened.list('bob', {}).total, 0)
+  clock += 91 * 86400000
+  reopened.prune()
+  assert.equal(reopened.list('alice', {}).total, 0)
+})

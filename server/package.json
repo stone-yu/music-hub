@@ -22,6 +22,7 @@
     "drizzle-orm": "^0.38.0",
     "fastify": "^5.2.0",
     "flac-tagger": "^1.0.8",
+    "ipaddr.js": "^2.5.0",
     "music-metadata": "^7.14.0",
     "needle": "^3.3.1",
     "node-cron": "^3.0.3",
@@ -29,6 +30,7 @@
     "p-queue": "^8.0.1",
     "pino": "^9.5.0",
     "sharp": "^0.33.5",
+    "undici": "^6.29.2",
     "yaml": "^2.6.0"
   },
   "devDependencies": {

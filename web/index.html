@@ -9,11 +9,14 @@
   <link rel="stylesheet" href="/studio.css?v=17" />
   <link rel="stylesheet" href="/track-workspace.css?v=1" />
   <link rel="stylesheet" href="/now-playing.css?v=1" />
+  <link rel="stylesheet" href="/home-search.css?v=2" />
+  <link rel="stylesheet" href="/speaker-log.css?v=1" />
 </head>
 <body>
   <aside class="sidebar" id="sidebar"><div class="sidebar-branding"><div class="island-mark" aria-hidden="true"><svg viewBox="0 0 28 20" fill="currentColor"><path d="M2 15c1-5 7-11 10-11 4 0 5 4 8 4 3 0 6 4 6 7 0 1-1 1-2 1H4c-1 0-2 0-2-1z"/><path d="M7 14q3-3 7-1t7 0" fill="none" stroke="var(--ink)" stroke-width="1.2" stroke-linecap="round"/></svg></div><strong>MusicHub</strong></div><nav class="section-switcher" aria-label="主分类">
     <button type="button" data-section="home" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M3 10l9-7 9 7v10H3z M9 20v-7h6v7"/></svg><span>我的音乐</span></button>
     <button type="button" data-section="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20 M2 12h20 M12 2c6 6 6 14 0 20-6-6-6-14 0-20"/></svg><span>网络音乐</span></button>
+    <button type="button" data-section="xiaoai"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="5" y="2" width="14" height="20" rx="4"/><circle cx="12" cy="14" r="4"/><circle cx="12" cy="6" r="1"/></svg><span>小爱音箱</span></button>
     <button type="button" data-section="tasks"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v13m-5-5 5 5 5-5M4 17v4h16v-4"/></svg><span>任务中心</span></button>
     <button type="button" data-section="api"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8 6-6 6 6 6m8-12 6 6-6 6m-2-14-4 16"/></svg><span>系统API</span></button>
     <button type="button" data-section="sources"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 13h3l3-8 5 14 3-8h4"/></svg><span>三方音源</span></button>
@@ -52,7 +55,7 @@
         </div>
         <div id="top-search" class="top-search" role="search">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/></svg>
-          <form id="library-entry-search" class="top-search-pane"><input type="search" id="library-entry-keyword" placeholder="搜索个人曲库" aria-label="搜索个人曲库" required></form>
+          <form id="library-entry-search" class="top-search-pane"><input type="search" id="library-entry-keyword" placeholder="搜索个人曲库和网络曲库" aria-label="搜索个人曲库和网络曲库" maxlength="150" required><button type="submit">搜索</button></form>
           <div class="top-search-pane" id="top-search-songs" hidden><input type="search" id="lib-songs-keyword" placeholder="搜索歌曲、歌手或专辑" aria-label="搜索曲库歌曲"></div>
           <div class="top-search-pane" id="top-search-playlists" hidden><input type="search" id="lib-pl-keyword" placeholder="搜索曲库歌单" aria-label="搜索曲库歌单"></div>
           <div class="top-search-pane" id="top-search-groups" hidden><input type="search" id="group-keyword" aria-label="搜索专辑或歌手"></div>
@@ -80,7 +83,39 @@
 
     <!-- 首页（本地曲库推荐） -->
     <section id="view-home" class="view active">
+      <div class="hub-tools">
+        <button id="hub-back" type="button" hidden>← 返回推荐</button>
+        <strong id="hub-query"></strong>
+      </div>
+      <div id="hub-results" hidden>
+        <section><h2>个人曲库 <small id="hub-nav-count"></small></h2><div id="hub-nav" aria-live="polite"></div></section>
+        <section><h2>网络曲库 <small id="hub-net-count"></small><select id="hub-platform" aria-label="筛选网络平台"><option value="">全部平台</option></select></h2><div id="hub-net" aria-live="polite"></div></section>
+      </div>
       <div id="home-recommend" class="home-recommend"></div>
+    </section>
+
+    <section id="view-xiaoai" class="view" aria-label="小爱音箱">
+      <div id="speaker-page"></div>
+      <button id="speaker-search" type="button">去首页搜歌并推送 →</button>
+    </section>
+
+    <section id="view-speaker-log" class="view" aria-label="音箱记录">
+      <header class="sl-head"><h2 id="sl-heading">使用记录</h2><button id="sl-refresh">刷新</button><button id="sl-voice">导入语音点歌</button><button id="sl-clear">清空记录</button></header>
+      <form id="sl-filter">
+        <input name="q" type="search" maxlength="150" aria-label="搜索歌曲、歌手或追踪 ID" placeholder="歌曲、歌手或追踪 ID">
+        <select name="device" aria-label="按设备筛选"><option value="">全部音箱</option></select>
+        <select name="kind" aria-label="按触发方式筛选"><option value="">全部方式</option><option value="web">网页推送</option><option value="voice">语音点歌</option></select>
+        <label>从 <input type="date" name="from"></label><label>至 <input type="date" name="to"></label>
+        <button type="submit">筛选</button><button type="reset">重置</button>
+      </form>
+      <p id="sl-info" role="status"></p>
+      <div id="sl-layout"><div><div id="sl-items"></div><div id="sl-pages"></div></div><section id="sl-detail" aria-label="流转详情" hidden></section></div>
+      <dialog id="sl-import" aria-labelledby="sl-import-title"><h2 id="sl-import-title">导入语音点歌</h2>
+        <p>仅本次读取所选音箱最近最多 20 条识别记录，按关键词提取疑似点歌内容。可能误判，不保存原始对话或回复，不会自动点歌。</p>
+        <p>记录保留 90 天，本网站其他登录者也可查看。请先征得家庭成员同意。</p>
+        <select id="sl-speaker" aria-label="要同步的音箱"></select><p id="sl-notice" role="status"></p>
+        <button id="sl-cancel">取消</button> <button id="sl-confirm">同意并读取一次</button>
+      </dialog>
     </section>
 
     <!-- 热榜歌曲页 -->
@@ -423,7 +458,33 @@
       <section class="work-pane" aria-labelledby="work-candidate-title"><header class="work-pane-title"><span>02</span><h3 id="work-candidate-title">匹配候选</h3></header><div id="track-workspace-candidates"></div></section>
     </div>
   </dialog>
-  <script src="/app.js?v=studio-23"></script>
+  <dialog id="speaker-dialog" aria-labelledby="speaker-heading">
+    <div class="hub-tools"><h2 id="speaker-heading">小爱音箱</h2><button id="speaker-close" aria-label="关闭音箱面板">关闭</button></div>
+    <div id="speaker-panel">
+    <p id="speaker-note" role="status"></p>
+    <div id="speaker-devices" hidden>
+      <div class="hub-tools"><select id="speaker-device" aria-label="选择音箱"></select><button id="speaker-refresh">刷新设备</button></div>
+      <div id="speaker-controls" hidden>
+        <div id="speaker-pending" hidden><strong></strong><button id="speaker-send">推送播放</button></div>
+        <div class="hub-tools"><button data-op="play">继续</button><button data-op="pause">暂停</button><button data-op="stop">停止</button><button data-op="status">查状态</button></div>
+        <label class="hub-tools">音量 <input type="range" min="0" max="100" id="speaker-volume" disabled><output id="speaker-level">—</output></label>
+        <label class="hub-tools">推流方式 <select id="speaker-mode"><option value="auto">按型号自动选择</option><option value="url">URL 直推</option><option value="music">音乐模式</option><option value="music_type">音乐模式（MUSIC）</option></select></label>
+      </div>
+    </div>
+    <details id="speaker-settings"><summary>连接与取歌地址</summary>
+      <form id="speaker-address"><label for="speaker-base">音箱可访问的 MusicHub 地址</label>
+        <div class="hub-tools"><input id="speaker-base" type="url" placeholder="http://192.168.1.10:23330" required><button>保存</button></div>
+        <small>填写 NAS 的局域网地址和对外端口，不是 Navidrome 地址。</small>
+      </form>
+      <div class="hub-tools"><button id="speaker-pair">扫码连接小米账号</button><button id="speaker-unlink" hidden>解除绑定</button></div>
+      <img id="speaker-qr" alt="使用米家 App 扫码授权" width="210" height="210" referrerpolicy="no-referrer" hidden>
+      <small>使用绑定了音箱的米家账号。只用于设备与播放控制，不读取小爱对话。</small>
+    </details>
+    </div>
+  </dialog>
+  <script src="/app.js?v=studio-26"></script>
+  <script src="/home-search.js?v=3"></script>
+  <script src="/speaker-log.js?v=1"></script>
   <script src="/track-info.js?v=8"></script>
   <script src="/now-playing.js?v=6"></script>
 </body>
