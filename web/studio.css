@@ -71,6 +71,31 @@ body.queue-open .main { padding-right: min(360px, 34vw); }
 .profile-menu button { width: 100%; border: 0; background: transparent; text-align: left; }
 .profile-menu button:hover { background: var(--hover); }
 
+.mine-links {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+  gap: 14px; max-width: 900px;
+}
+.mine-links a {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 18px; align-items: center;
+  padding: 28px 24px; border: 1px solid var(--border); border-radius: 18px;
+  text-decoration: none; color: var(--ink); background: var(--card); font-size: 17px; font-weight: 650;
+}
+.mine-links a:hover, .mine-links a:focus-visible { border-color: var(--border-strong); background: var(--bg-soft); }
+.mine-links a::after {
+  content: ''; width: 7px; height: 7px; border: solid var(--text-muted); border-width: 1.5px 1.5px 0 0; transform: rotate(45deg);
+}
+.mine-links svg {
+  width: 54px; height: 54px; padding: 12px; border-radius: 16px; color: var(--accent); background: var(--accent-soft);
+  stroke: currentColor; fill: none; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.8;
+}
+.mine-links small { display: block; margin-top: 5px; color: var(--text-muted); font-size: 13px; font-weight: 400; line-height: 1.55; }
+@media (max-width: 760px) {
+  .mine-links { gap: 10px; }
+  .mine-links a { padding: 16px 14px; gap: 12px; font-size: 15px; }
+  .mine-links svg { width: 40px; height: 40px; padding: 8px; border-radius: 12px; }
+  .mine-links small { margin-top: 3px; font-size: 12px; }
+}
+
 /* Treat all connection inputs alike, regardless of native input type. */
 #view-settings .set-card { width: min(100%, 820px); padding: clamp(16px, 2.7vw, 28px); border-radius: 18px; }
 #view-settings .set-card h3 { color: var(--ink); border-color: var(--border); font-size: 16px; }

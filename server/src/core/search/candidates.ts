@@ -79,7 +79,7 @@ function lyricTrack(platform: Platform, track: MusicInfo): MusicInfo | undefined
   }
 }
 
-function availableLyrics(value: unknown): string | undefined {
+export function availableLyrics(value: unknown): string | undefined {
   if (typeof value !== 'string' || value.length > MAX_LYRICS || INVALID_TAG_CHAR.test(value)) return
   const lyric = value.trim()
   if (!lyric || /^<(?:!doctype|html|head|body|script|\?xml)\b/iu.test(lyric)) return

@@ -32,7 +32,7 @@ export LOGIN_PASSWORD='请换成自己的登录密码'
 docker compose up -d
 ```
 
-访问 `http://服务器IP:4733`，登录后在「系统设置 → 曲库」填写 Navidrome 地址、用户名和密码。Navidrome 不再读取环境变量。
+访问 `http://服务器IP:4733`，登录后在「我的 → 系统设置 → 曲库」填写 Navidrome 地址、用户名和密码。Navidrome 不再读取环境变量。
 
 | 宿主机目录（默认） | 容器挂载 | 用途 |
 | --- | --- | --- |

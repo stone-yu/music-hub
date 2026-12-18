@@ -4,6 +4,7 @@ import { config, MUSIC_DIR } from '../core/config.js'
 import { requireApiKey } from './auth.js'
 import { enqueueDownload, enqueueDownloadBatch } from './download.js'
 import { listClientSources } from './sources.js'
+import { clientLyrics } from '../core/search/client-lyrics.js'
 
 export async function clientRoutes(app: FastifyInstance): Promise<void> {
   app.addHook('onRequest', async (req, reply) => {
@@ -29,6 +30,10 @@ export async function clientRoutes(app: FastifyInstance): Promise<void> {
   })
 
   app.get('/api/v1/client/sources', async () => ({ sources: listClientSources() }))
+  app.post<{ Body: unknown }>('/api/v1/client/lyrics', { bodyLimit: 8192 }, async (req, reply) => {
+    reply.header('Cache-Control', 'no-store')
+    return { lyric: await clientLyrics(req.body) }
+  })
   app.post<{ Body: Parameters<typeof enqueueDownload>[0] }>('/api/v1/client/download', async (req, reply) => enqueueDownload(req.body, reply))
   app.post<{ Body: Parameters<typeof enqueueDownloadBatch>[0] }>('/api/v1/client/download/batch', async (req, reply) => enqueueDownloadBatch(req.body, reply))
 }

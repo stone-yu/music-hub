@@ -5,6 +5,7 @@ const catalog = [
   ['GET', '/api/v1/client/connection', '客户端', '校验 MusicHub 服务地址和 APPKEY'],
   ['GET', '/api/v1/client/download-options', '客户端', '获取下载配置与刮削整理目录选项'],
   ['GET', '/api/v1/client/sources', '客户端', '列出服务端音源及其状态、平台和音质'],
+  ['POST', '/api/v1/client/lyrics', '客户端', '按平台歌曲编号读取网络歌曲歌词'],
   ['GET', '/api/v1/client/metadata/capabilities', '客户端', '查询各格式支持的元数据字段与封面能力'],
   ['POST', '/api/v1/client/metadata/read', '客户端', '按 Navidrome 文件路径读取元数据'],
   ['POST', '/api/v1/client/metadata/cover/read', '客户端', '按 Navidrome 文件路径读取内嵌封面'],

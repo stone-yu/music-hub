@@ -6,21 +6,20 @@
   <title>音乐岛</title>
   <link rel="icon" type="image/png" href="/island-icon.png?v=1" />
   <link rel="stylesheet" href="/style.css?v=studio-5" />
-  <link rel="stylesheet" href="/studio.css?v=17" />
+  <link rel="stylesheet" href="/studio.css?v=18" />
   <link rel="stylesheet" href="/track-workspace.css?v=1" />
   <link rel="stylesheet" href="/now-playing.css?v=1" />
-  <link rel="stylesheet" href="/home-search.css?v=4" />
+  <link rel="stylesheet" href="/home-search.css?v=5" />
   <link rel="stylesheet" href="/speaker-log.css?v=3" />
 </head>
 <body>
   <aside class="sidebar" id="sidebar"><div class="sidebar-branding"><div class="island-mark" aria-hidden="true"><svg viewBox="0 0 28 20" fill="currentColor"><path d="M2 15c1-5 7-11 10-11 4 0 5 4 8 4 3 0 6 4 6 7 0 1-1 1-2 1H4c-1 0-2 0-2-1z"/><path d="M7 14q3-3 7-1t7 0" fill="none" stroke="var(--ink)" stroke-width="1.2" stroke-linecap="round"/></svg></div><strong>MusicHub</strong></div><nav class="section-switcher" aria-label="主分类">
     <button type="button" data-section="home" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M3 10l9-7 9 7v10H3z M9 20v-7h6v7"/></svg><span>我的音乐</span></button>
     <button type="button" data-section="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20 M2 12h20 M12 2c6 6 6 14 0 20-6-6-6-14 0-20"/></svg><span>网络音乐</span></button>
-    <button type="button" data-section="xiaoai"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="5" y="2" width="14" height="20" rx="4"/><circle cx="12" cy="14" r="4"/><circle cx="12" cy="6" r="1"/></svg><span>小爱音箱</span></button>
     <button type="button" data-section="tasks"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v13m-5-5 5 5 5-5M4 17v4h16v-4"/></svg><span>任务中心</span></button>
     <button type="button" data-section="api"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8 6-6 6 6 6m8-12 6 6-6 6m-2-14-4 16"/></svg><span>系统API</span></button>
     <button type="button" data-section="sources"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 13h3l3-8 5 14 3-8h4"/></svg><span>三方音源</span></button>
-    <button type="button" data-section="settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z M4 21v-2a8 6 0 0 1 16 0v2z"/></svg><span>系统设置</span></button>
+    <button type="button" data-section="mine"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z M4 21v-2a8 6 0 0 1 16 0v2z"/></svg><span>我的</span></button>
     </nav>
     <footer class="sidebar-footer">
       <div class="sidebar-connection"><span class="sidebar-connection-label">曲库连接</span><span id="status-indicator" class="status-indicator" role="status"><span id="library-status-state">● 检查中…</span><span id="library-status-detail" class="status-detail"></span></span></div>
@@ -80,6 +79,27 @@
       </header>
       <nav id="section-rail" aria-label="当前分类的二级菜单"></nav>
     </div>
+
+    <section id="view-mine" class="view" aria-label="我的">
+      <nav class="mine-links" aria-label="常用入口">
+        <a href="#/settings/library">
+          <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M7 5v11m0 8v3M16 5v3m0 8v11M25 5v13m0 8v1"/><circle cx="7" cy="20" r="3.5"/><circle cx="16" cy="12" r="3.5"/><circle cx="25" cy="22" r="3.5"/></svg>
+          <span>系统设置<small>曲库连接、下载与刮削、通用偏好</small></span>
+        </a>
+        <a href="#/mine/local-radio">
+          <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="10" width="26" height="17" rx="4"/><path d="m6 10 18-6M19 17h5m-5 4h3"/><circle cx="11" cy="18.5" r="4"/></svg>
+          <span>本地电台<small>收听和管理曲库中的电台</small></span>
+        </a>
+        <a href="#/mine/net-radio">
+          <svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="14" r="3"/><path d="m16 17-4 11h8l-4-11M10 8a9 9 0 0 0 0 12M22 8a9 9 0 0 1 0 12M6.5 5a13 13 0 0 0 0 18M25.5 5a13 13 0 0 1 0 18"/></svg>
+          <span>网络电台<small>发现在线广播，添加到本地电台</small></span>
+        </a>
+        <a href="#/xiaoai/devices">
+          <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="7" y="3" width="18" height="26" rx="5"/><circle cx="16" cy="19" r="5.5"/><path d="M14 9h4"/></svg>
+          <span>小爱音箱<small>控制播放、设置语音接管、查看记录</small></span>
+        </a>
+      </nav>
+    </section>
 
     <!-- 首页（本地曲库推荐） -->
     <section id="view-home" class="view active">
@@ -378,16 +398,14 @@
     </button>
     <button id="speaker-bar-refresh" type="button" aria-label="刷新音箱播放状态" title="刷新音箱播放状态"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2 6M20 4v7h-7"/></svg></button>
     </aside>
-    <div class="gp-segment gp-combined">
-    <button type="button" id="gp-open-player" class="gp-track" title="展开播放页" aria-label="展开播放页" aria-haspopup="dialog" aria-controls="now-playing">
+    <button type="button" id="gp-open-player" class="gp-segment gp-track" title="展开播放页" aria-label="展开播放页" aria-haspopup="dialog" aria-controls="now-playing">
       <span id="gp-icon" class="gp-icon" aria-hidden="true"></span>
       <span class="gp-info"><span id="gp-title" class="gp-title">未播放</span><span id="gp-sub" class="gp-sub">试听</span></span>
     </button>
-    <div id="gp-progress" class="gp-progress-wrap gp-progress" role="slider" tabindex="0" aria-label="播放进度" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" aria-disabled="true">
+    <div id="gp-progress" class="gp-segment gp-progress-wrap gp-progress" role="slider" tabindex="0" aria-label="播放进度" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" aria-disabled="true">
       <div id="gp-progress-fill" class="gp-progress-fill"></div>
       <span id="gp-current" class="gp-time">0:00</span>
       <span id="gp-duration" class="gp-time">0:00</span>
-    </div>
     </div>
     </div>
     <div class="gp-segment gp-transport" role="group" aria-label="播放控制">
@@ -518,7 +536,7 @@
     </details>
     </div>
   </dialog>
-  <script src="/app.js?v=studio-27"></script>
+  <script src="/app.js?v=studio-29"></script>
   <script src="/home-search.js?v=5"></script>
   <script src="/speaker-log.js?v=3"></script>
   <script src="/track-info.js?v=8"></script>

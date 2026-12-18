@@ -219,9 +219,11 @@ const navigation = {
   sources: [['音源管理','sources','','manage']],
   xiaoai: [['设备与播放','xiaoai','','devices'],['对话记录','speaker-log','history'],['播放记录','speaker-log','traces']],
   api: [['API 列表','api-list','','endpoints'],['APPKEY','api-key','','appkey'],['调用记录','api-calls','','calls'],['客户端接入','api-guide','','guide']],
+  mine: [['我的','mine','','overview']],
   settings: [['曲库','settings','library'],['下载','settings','download'],['刮削','settings','scrape'],['通用','settings','general']],
 }
-const extraViews = { library: 'home', 'local-radio': 'home', 'net-radio': 'search' }
+const extraViews = { library: 'home', 'local-radio': 'mine', 'net-radio': 'mine' }
+const legacyExtraViews = { 'local-radio': 'home', 'net-radio': 'search' }
 const sectionHash = (section, index) => {
   const [, , sub, slug] = navigation[section][index]
   return `#/${section}/${slug || sub}`
@@ -229,6 +231,11 @@ const sectionHash = (section, index) => {
 const menuRoutes = new Map(Object.entries(navigation).flatMap(([section, children]) =>
   children.map((_, index) => [sectionHash(section, index), () => openSection(section, index, false)])))
 for (const view of Object.keys(extraViews)) menuRoutes.set(`#/${extraViews[view]}/${view}`, () => openExtraView(view, false))
+for (const [view, section] of Object.entries(legacyExtraViews)) menuRoutes.set(`#/${section}/${view}`, () => {
+  history.replaceState(null, '', `#/${extraViews[view]}/${view}`)
+  renderedHash = location.hash
+  openExtraView(view, false)
+})
 let renderedHash
 function recordMenuRoute(hash) {
   if (location.hash !== hash && (location.hash || hash !== sectionHash('home', 0))) history.pushState(null, '', hash)
@@ -263,6 +270,7 @@ const sectionHeadings = {
   home: ['YOUR PERSONAL LIBRARY', '我的音乐', '一个只属于你的收藏空间'],
   search: ['DISCOVER SOMETHING NEW', '网络音乐', '发现新的喜欢，让它成为你的收藏'],
   tasks: ['A HOME FOR YOUR MUSIC', '任务中心', '从新的喜欢，到个人收藏。每一步都有迹可循。'],
+  mine: ['MY MUSICHUB', '我的', '设置偏好，收听电台，管理音箱。'],
   settings: ['MAKE IT YOURS', '系统设置', '连接你的曲库，安排音乐的归处。'],
   api: ['DEVELOPER TOOLS', '系统API', '查看接口、管理应用密钥与调用记录。'],
   sources: ['MUSIC SOURCES', '三方音源', '管理用于搜索、试听和下载的音源。'],
@@ -306,13 +314,16 @@ document.addEventListener('keydown', event => {
 function drawRail(section, index) {
   renderSectionHeading(section)
   const nav = $('#section-rail')
-  nav.replaceChildren(...navigation[section].map(([label], i) => {
+  const tabs = section === 'mine' ? [] : navigation[section]
+  nav.replaceChildren(...tabs.map(([label], i) => {
     const b = document.createElement('button'); b.type = 'button'; b.textContent = label
     if (i === index) b.setAttribute('aria-current','page')
     b.onclick = () => openSection(section,i); return b
   }))
+  // Settings and speaker pages are entered from 我的. Keep the parent entry highlighted.
+  const activeSection = section === 'settings' || section === 'xiaoai' ? 'mine' : section
   for (const b of $$('.section-switcher button')) {
-    if (b.dataset.section === section) b.setAttribute('aria-current','page'); else b.removeAttribute('aria-current')
+    if (b.dataset.section === activeSection) b.setAttribute('aria-current','page'); else b.removeAttribute('aria-current')
   }
 }
 function openSection(section, index = lastChild[section], record = true) {
