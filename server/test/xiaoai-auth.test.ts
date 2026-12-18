@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import Fastify from 'fastify'
 
-test('native speaker access requires a live web session, not an ordinary AppKey', async (t) => {
+test('speaker access requires a live web session or a scoped, explicitly approved AppKey', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'hub-speaker-auth-'))
   const key = 'fixture-appkey'
   const login = { username: 'fixture-admin', password: 'fixture-password' }
@@ -17,13 +17,14 @@ test('native speaker access requires a live web session, not an ordinary AppKey'
     RO_DB_DIR: join(dir, 'db'),
     RO_VOLUMES_FILE: '',
     LOGIN_PASSWORD: login.password,
-    RO_AUTH_APIKEY: key,
+    RO_AUTH_APIKEY: '',
     RO_LOG_LEVEL: 'silent',
   })
-  const { config } = await import('../src/core/config.js')
+  const { config, patchConfig, loadConfig } = await import('../src/core/config.js')
+  const { settingsRoutes } = await import('../src/routes/settings.js')
   const { authRoutes, registerAuthGuard } = await import('../src/routes/auth.js')
   const { xiaoaiRoutes } = await import('../src/routes/xiaoai.js')
-  Object.assign(config.auth, { enabled: true, apiKey: key, webLogin: login })
+  patchConfig({ auth: { enabled: true, apiKey: key, webLogin: login } })
   writeFileSync(
     join(dir, 'xiaoai.json'),
     JSON.stringify({
@@ -35,6 +36,7 @@ test('native speaker access requires a live web session, not an ordinary AppKey'
   t.after(() => app.close())
   registerAuthGuard(app)
   await app.register(authRoutes)
+  await app.register(settingsRoutes)
   let calls = 0
   await app.register(xiaoaiRoutes, {
     dir,
@@ -114,10 +116,47 @@ test('native speaker access requires a live web session, not an ordinary AppKey'
   assert.equal((await request('/control', headers, control)).json().volume, 0)
   assert.equal((await request('/takeover', headers, preference)).json().enabled, false)
   assert.equal((await request('/history', headers)).json().total, 0)
+  const settings = '/api/v1/settings'
+  const manage = settings + '/apikey'
+  const grant = (headers: Record<string, string>, speakerEnabled: unknown) =>
+    app.inject({ method: 'POST', url: manage + '/speaker', headers, payload: { speakerEnabled } })
+  const readAuth = async () => (await app.inject({ url: settings, headers })).json().auth
+  assert.deepEqual(await readAuth(), { apiKeySet: true, speakerEnabled: false })
+  assert.equal((await grant(apiKey, true)).statusCode, 403)
+  assert.equal((await grant({ cookie }, true)).statusCode, 403)
+  assert.equal((await grant(headers, 'true')).statusCode, 400)
+  assert.equal((await app.inject({ method: 'PATCH', url: settings, headers: apiKey, payload: { auth: { speakerKeyHash: 'x' } } })).statusCode, 400)
+  assert.equal((await request('', apiKey)).json().code, 'speaker_not_authorized')
+  assert.deepEqual((await grant(headers, true)).json(), { ok: true, speakerEnabled: true })
+  assert.deepEqual(await readAuth(), { apiKeySet: true, speakerEnabled: true })
+  assert.ok(loadConfig().auth.speakerKeyHash)
+  const client = { ...marker, ...apiKey }
+  assert.equal((await grant(client, false)).statusCode, 403)
+  assert.equal((await app.inject({ method: 'POST', url: manage + '/generate', headers: client })).statusCode, 403)
+  assert.equal((await app.inject({ method: 'DELETE', url: manage, headers: client })).statusCode, 403)
+  for (const [path, body] of endpoints.slice(0, 8)) {
+    if (body) assert.equal((await request(path, apiKey, body)).statusCode, 403)
+    assert.equal((await request(path, client, body)).statusCode, path === '/history/abc' ? 404 : 200, path)
+  }
+  for (const path of ['/history/clear', '/address', '/qr', '/poll', '/unlink', '/voice/import'])
+    assert.equal((await request(path, client, {})).statusCode, 403, path)
+  assert.equal((await grant(headers, false)).json().speakerEnabled, false)
+  await denied(apiKey, 403)
+  assert.equal((await grant(headers, true)).statusCode, 200)
   config.auth.enabled = false
+  assert.equal((await grant(headers, true)).statusCode, 403)
   await denied(headers, 403)
   await denied(apiKey, 403)
   config.auth.enabled = true
+  const next = (await app.inject({ method: 'POST', url: manage + '/generate', headers })).json()
+  assert.equal(next.speakerEnabled, false)
+  assert.equal((await request('', apiKey)).statusCode, 401)
+  await denied({ 'x-api-key': next.apiKey }, 403)
+  assert.equal((await grant(headers, true)).statusCode, 200)
+  assert.equal((await app.inject({ method: 'DELETE', url: manage, headers })).statusCode, 200)
+  assert.deepEqual(await readAuth(), { apiKeySet: false, speakerEnabled: false })
+  assert.equal((await grant(headers, true)).statusCode, 400)
+  patchConfig({ auth: { apiKey: key } })
   assert.equal(
     (await app.inject({ method: 'POST', url: '/api/v1/auth/logout', headers: { cookie } })).statusCode,
     200,

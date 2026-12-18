@@ -2121,7 +2121,34 @@ function clearApiKeyPanel() {
   $('#apikey-reveal-row').hidden = true
   $('#apikey-value').textContent = ''
 }
-function renderApiKeyStatus(configured) {
+const speakerToggle = $('#speaker-key-toggle')
+function renderSpeakerPermission(configured, enabled) {
+  speakerToggle.disabled = !configured || typeof enabled !== 'boolean'
+  speakerToggle.dataset.enabled = String(enabled === true)
+  speakerToggle.textContent = enabled ? '关闭权限' : '开启权限'
+  $('#speaker-key-status').textContent = !configured ? '请先生成 APPKEY' : speakerToggle.disabled ? '请更新 MusicHub 服务端' : enabled ? '已开启' : '未开启'
+}
+speakerToggle.onclick = async () => {
+  const speakerEnabled = speakerToggle.dataset.enabled !== 'true'
+  if (speakerEnabled && !confirm('允许所有持有当前 APPKEY 的客户端控制音箱、修改语音接管并查看家庭对话和播放记录？')) return
+  const request = apiKeyRequest
+  speakerToggle.disabled = $('#apikey-gen').disabled = $('#apikey-revoke').disabled = true
+  try {
+    const result = await fetchJSON('/api/v1/settings/apikey/speaker', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-MusicHub-Speaker': '1' },
+      body: JSON.stringify({ speakerEnabled }),
+    })
+    if (request !== apiKeyRequest) return
+    if (result.speakerEnabled !== speakerEnabled) throw new Error('请刷新后核对授权状态')
+    renderSpeakerPermission(true, result.speakerEnabled)
+  } catch (err) {
+    if (request === apiKeyRequest) $('#speaker-key-status').textContent = `未确认权限状态，请刷新：${err.message}`
+  } finally {
+    if (request === apiKeyRequest) $('#apikey-gen').disabled = $('#apikey-revoke').disabled = false
+  }
+}
+function renderApiKeyStatus(configured, speakerEnabled) {
+  renderSpeakerPermission(configured, speakerEnabled)
   $('#apikey-status').textContent = configured ? '已设置（明文不再显示）' : '未设置'
   $('#apikey-gen').textContent = configured ? '重新生成' : '生成 APPKEY'
   $('#apikey-gen').disabled = false
@@ -2132,40 +2159,42 @@ async function loadApiKeyPanel() {
   clearApiKeyPanel()
   const request = apiKeyRequest
   $('#apikey-status').textContent = '加载中…'
+  $('#speaker-key-status').textContent = '加载中…'
+  speakerToggle.disabled = true
   $('#apikey-gen').disabled = true
   $('#apikey-revoke').hidden = true
   try {
     const s = await fetchJSON('/api/v1/settings')
-    if (request === apiKeyRequest) renderApiKeyStatus(s.auth?.apiKeySet)
-  } catch (err) { if (request === apiKeyRequest) $('#apikey-status').textContent = `加载失败：${err.message}` }
+    if (request === apiKeyRequest) renderApiKeyStatus(s.auth?.apiKeySet, s.auth?.speakerEnabled)
+  } catch (err) { if (request === apiKeyRequest) $('#speaker-key-status').textContent = $('#apikey-status').textContent = `加载失败：${err.message}` }
 }
 $('#apikey-gen').onclick = async () => {
-  if (!confirm('生成新 Key 会使旧 Key 立即失效，明文只显示这一次。继续吗？')) return
+  if (!confirm('生成新 Key 会使旧 Key 立即失效并关闭小爱音箱权限，明文只显示这一次。继续吗？')) return
   const request = apiKeyRequest
   const gen = $('#apikey-gen'), revoke = $('#apikey-revoke')
-  gen.disabled = revoke.disabled = true
+  speakerToggle.disabled = gen.disabled = revoke.disabled = true
   try {
     const r = await fetchJSON('/api/v1/settings/apikey/generate', { method: 'POST' })
     if (request !== apiKeyRequest) return
-    renderApiKeyStatus(true)
+    renderApiKeyStatus(true, r.speakerEnabled)
     $('#apikey-value').textContent = r.apiKey
     $('#apikey-reveal-row').hidden = false
     toast('已生成，请立即复制保存')
-  } catch (err) { toast(`生成失败：${err.message}`) }
+  } catch (err) { if (request === apiKeyRequest) { toast(`生成失败：${err.message}`); loadApiKeyPanel() } }
   finally { if (request === apiKeyRequest) gen.disabled = revoke.disabled = false }
 }
 $('#apikey-revoke').onclick = async () => {
   if (!confirm('撤销后，使用该 Key 的程序将立即失效。继续吗？')) return
   const request = apiKeyRequest
   const gen = $('#apikey-gen'), revoke = $('#apikey-revoke')
-  gen.disabled = revoke.disabled = true
+  speakerToggle.disabled = gen.disabled = revoke.disabled = true
   try {
     await fetchJSON('/api/v1/settings/apikey', { method: 'DELETE' })
     if (request !== apiKeyRequest) return
     clearApiKeyPanel()
     renderApiKeyStatus(false)
     toast('已撤销')
-  } catch (err) { toast(`撤销失败：${err.message}`) }
+  } catch (err) { if (request === apiKeyRequest) { toast(`撤销失败：${err.message}`); loadApiKeyPanel() } }
   finally { if (request === apiKeyRequest) gen.disabled = revoke.disabled = false }
 }
 $('#apikey-copy').onclick = async () => {

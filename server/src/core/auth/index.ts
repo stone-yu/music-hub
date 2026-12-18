@@ -22,6 +22,11 @@ interface Session {
 
 const sessions = new Map<string, Session>()
 
+// Bind approval to the effective key, including environment overrides.
+export const speakerKeyHash = () => crypto.createHash('sha256').update(config.auth.apiKey).digest('hex')
+export const speakerEnabled = () =>
+  config.auth.enabled && !!config.auth.apiKey && config.auth.speakerKeyHash === speakerKeyHash()
+
 function sweep(): void {
   const now = Date.now()
   for (const [t, s] of sessions) if (s.expiresAt <= now) sessions.delete(t)

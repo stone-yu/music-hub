@@ -306,6 +306,11 @@
         <div class="set-row"><button type="button" id="apikey-gen" disabled>生成 APPKEY</button><button type="button" id="apikey-revoke" hidden>撤销</button></div>
         <p class="hint">沿用服务现有的单个密钥。明文只在生成时显示，重新生成后旧密钥立即失效。</p>
       </div>
+      <div class="set-card api-card"><h3>小爱音箱权限</h3>
+        <div class="set-row"><span id="speaker-key-status" role="status">加载中…</span><button type="button" id="speaker-key-toggle" disabled>开启权限</button></div>
+        <p class="hint">开启后，所有持有当前 APPKEY 的客户端都能控制音箱、修改语音接管、查看家庭对话和播放记录。仅向可信设备提供密钥。重新生成密钥后需重新授权。</p>
+        <p class="hint">鸿蒙端在「我的 → 系统设置 → MusicHub」配置地址和 APPKEY 后，即可直接进入「我的 → 小爱音箱」。小米账号仍在网页绑定。</p>
+      </div>
     </section>
     <section id="view-api-calls" class="view">
       <div class="set-card api-card"><div class="api-card-head"><h3>最近调用</h3><button type="button" class="back-btn" id="api-calls-refresh">刷新</button></div>
@@ -536,7 +541,7 @@
     </details>
     </div>
   </dialog>
-  <script src="/app.js?v=studio-29"></script>
+  <script src="/app.js?v=studio-30"></script>
   <script src="/home-search.js?v=5"></script>
   <script src="/speaker-log.js?v=3"></script>
   <script src="/track-info.js?v=8"></script>

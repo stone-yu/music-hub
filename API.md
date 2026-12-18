@@ -348,7 +348,7 @@ curl -b cookie.txt -X POST http://127.0.0.1:23330/api/v1/sources/upload \
 
 ```json
 {
-  "auth": { "apiKeySet": true },
+  "auth": { "apiKeySet": true, "speakerEnabled": false },
   "download": { "concurrency": 3, "defaultQuality": "flac", "nameTemplate": "{name} - {singer}", "embedCover": true, "embedLyric": true, "coverSize": 500 },
   "smokeTest": { "enabled": true, "cron": "0 6 * * *", "keyword": "周杰伦", "checkLyric": true, "checkPic": true, "alertThreshold": 2,
     "alert": { "bark": { "enabled": false, "serverUrl": "https://api.day.app", "deviceKeySet": false }, "serverChan": { "enabled": false, "sendKeySet": false } } }
@@ -377,13 +377,19 @@ curl -b cookie.txt -X PATCH http://127.0.0.1:23330/api/v1/settings \
 
 生成新的 API Key（`ro_` + 32 字节 base64url）。**明文仅在本次响应返回一次**，之后只能看到 `apiKeySet=true`。
 
-**响应**：`{ "apiKey": "ro_xxxx...", "once": true }`
+**响应**：`{ "apiKey": "ro_xxxx...", "once": true, "speakerEnabled": false }`
 
-> 生成即覆盖旧 Key。请立即保存。
+> 生成即覆盖旧 Key，且不继承小爱音箱权限。请立即保存。
+
+### POST /api/v1/settings/apikey/speaker
+
+仅限已登录的网页会话，需带 `X-MusicHub-Speaker: 1` 和 `Content-Type: application/json`。请求体 `{ "speakerEnabled": true }` 为当前密钥开启音箱权限，传 `false` 关闭。响应 `{ "ok": true, "speakerEnabled": true }`。APPKEY 不能自行授权。
+
+授权后，持有该密钥的客户端可控制设备、修改语音接管、查看家庭对话和播放记录，不能绑定或解绑小米账号。音箱 POST 请求也需带 `X-MusicHub-Speaker: 1`。
 
 ### DELETE /api/v1/settings/apikey
 
-撤销当前 API Key。响应 `{ "ok": true, "apiKeySet": false }`。
+撤销当前 API Key。响应 `{ "ok": true, "apiKeySet": false, "speakerEnabled": false }`。
 
 ### POST /api/v1/settings/notify/test
 

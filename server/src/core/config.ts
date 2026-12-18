@@ -53,6 +53,7 @@ export interface RoConfig {
   auth: {
     enabled: boolean
     apiKey: string
+    speakerKeyHash?: string
     webLogin: { username: string; password: string }
   }
   download: {
@@ -325,6 +326,7 @@ function storedMusicPath(input: string): string {
 /** Persist only the supplied changes, then publish the next runtime snapshot. Validate filesystem paths asynchronously before calling. */
 export function patchConfig(patch: DeepPartial<RoConfig>): RoConfig {
   const update = structuredClone(patch)
+  if (update.auth?.apiKey !== undefined) update.auth.speakerKeyHash = ''
   if (update.download?.dir !== undefined) update.download.dir = storedMusicPath(update.download.dir)
   if (update.scrape?.targetDir !== undefined) update.scrape.targetDir = storedMusicPath(update.scrape.targetDir)
   if (update.scrape?.libraryLocalDir !== undefined) update.scrape.libraryLocalDir = storedMusicPath(update.scrape.libraryLocalDir)

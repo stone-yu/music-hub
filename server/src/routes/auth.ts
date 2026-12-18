@@ -63,6 +63,8 @@ export function requireApiKey(req: FastifyRequest, reply: FastifyReply): boolean
   return true
 }
 export const canViewApiRecords = (req: FastifyRequest): boolean => !config.auth.enabled || validateSession(getToken(req))
+export const hasWebSession = (req: FastifyRequest): boolean => config.auth.enabled && validateSession(getToken(req))
+export const canManageKey = (req: FastifyRequest): boolean => hasWebSession(req) || (!config.auth.enabled && !getApiKey(req))
 
 /**
  * 在根 app 上安装全局鉴权守卫（须在注册业务路由/静态资源前调用）。

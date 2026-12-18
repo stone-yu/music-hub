@@ -10,7 +10,8 @@ import crypto from 'node:crypto'
 import path from 'node:path'
 import type { FastifyInstance } from 'fastify'
 import { config, patchConfig, MUSIC_DIR, resolveMusicSubdirectory, DataPathError, type LibraryMapping, type ScrapeTarget } from '../core/config.js'
-import { canViewApiRecords } from './auth.js'
+import { canManageKey, canViewApiRecords, hasWebSession } from './auth.js'
+import { speakerEnabled, speakerKeyHash } from '../core/auth/index.js'
 import { notify } from '../core/notify/index.js'
 import { downloadQueue } from '../core/download/queue.js'
 import { rescheduleSmoke } from '../core/smoke/scheduler.js'
@@ -26,6 +27,7 @@ function safeView(absolutePaths = false) {
     auth: {
       // 只回传是否已设置 API Key，绝不回传明文（明文仅在生成的那一次响应里出现）
       apiKeySet: !!config.auth.apiKey,
+      speakerEnabled: speakerEnabled(),
     },
     download: {
       dir: displayPath(config.download.dir),
@@ -192,19 +194,35 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
 
   // 随机生成一个新的 API Key：存盘并「仅此一次」在响应里返回明文。
   // 之后任何 GET /settings 都只能看到 apiKeySet=true，拿不到明文。
-  app.post('/api/v1/settings/apikey/generate', async (_req, reply) => {
+  app.post('/api/v1/settings/apikey/generate', async (req, reply) => {
     reply.header('Cache-Control', 'no-store')
+    if (!canManageKey(req)) return reply.code(403).send({ error: '请在网页登录后管理 APPKEY' })
+    if (process.env.RO_AUTH_APIKEY) return reply.code(409).send({ error: '请在环境变量中更换 APPKEY' })
     // 32 字节 → 43 位 base64url，足够强；前缀 ro_ 方便识别
     const key = 'ro_' + crypto.randomBytes(32).toString('base64url')
     patchConfig({ auth: { apiKey: key } })
     // 明文只在这里出现一次；提醒前端立即展示并让用户保存
-    return { apiKey: key, once: true }
+    return { apiKey: key, once: true, speakerEnabled: false }
+  })
+
+  app.post<{ Body: { speakerEnabled?: boolean } }>('/api/v1/settings/apikey/speaker', { bodyLimit: 256 }, async (req, reply) => {
+    reply.header('Cache-Control', 'no-store')
+    if (!hasWebSession(req) || req.headers['x-musichub-speaker'] !== '1')
+      return reply.code(403).send({ error: '请在网页登录后管理音箱权限' })
+    const enabled = req.body?.speakerEnabled
+    if (typeof enabled !== 'boolean' || Object.keys(req.body).length !== 1)
+      return reply.code(400).send({ error: '请指定是否开启音箱权限' })
+    if (enabled && !config.auth.apiKey) return reply.code(400).send({ error: '请先设置 APPKEY' })
+    patchConfig({ auth: { speakerKeyHash: enabled ? speakerKeyHash() : '' } })
+    return { ok: true, speakerEnabled: speakerEnabled() }
   })
 
   // 撤销 / 清除当前 API Key
-  app.delete('/api/v1/settings/apikey', async () => {
+  app.delete('/api/v1/settings/apikey', async (req, reply) => {
+    if (!canManageKey(req)) return reply.code(403).send({ error: '请在网页登录后管理 APPKEY' })
+    if (process.env.RO_AUTH_APIKEY) return reply.code(409).send({ error: '请在环境变量中清除 APPKEY' })
     patchConfig({ auth: { apiKey: '' } })
-    return { ok: true, apiKeySet: false }
+    return { ok: true, apiKeySet: false, speakerEnabled: false }
   })
 
   app.post<{ Body: { title?: string; body?: string } }>('/api/v1/settings/notify/test', async (req) => {

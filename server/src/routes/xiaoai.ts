@@ -3,7 +3,8 @@ import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { DATA_DIR, config } from '../core/config.js'
-import { validateSession, parseCookie, SESSION_COOKIE } from '../core/auth/index.js'
+import { speakerEnabled } from '../core/auth/index.js'
+import { hasWebSession, isKeyCall } from './auth.js'
 import { proxyMediaStream } from '../core/media-stream.js'
 import { searchService, ALL_PLATFORMS } from '../core/search/index.js'
 import { Mina, playCommand, SpeakerError, type Pairing, type Session, type Speaker } from '../core/xiaoai/mina.js'
@@ -15,6 +16,10 @@ import { Takeover, isMusic, type TakeoverContext } from '../core/xiaoai/takeover
 
 const key = () => randomBytes(24).toString('hex')
 const api = '/api/v1/xiaoai'
+const clientRoutes = new Set([
+  `GET ${api}`, `GET ${api}/devices`, `GET ${api}/history`, `GET ${api}/history/:id`,
+  `POST ${api}/control`, `POST ${api}/takeover`, `POST ${api}/conversations`,
+])
 type Preference = { device: string; enabled: boolean; priority: 'local' | 'network' }
 type State = { base: string; session?: Session; takeover?: Preference[] }
 type Options = {
@@ -450,8 +455,8 @@ export async function xiaoaiRoutes(app: FastifyInstance, options: Options = {}) 
   await app.register(async (panel) => {
     panel.addHook('onRequest', async (req, reply) => {
       reply.header('Cache-Control', 'no-store')
-      if (!config.auth.enabled || !validateSession(parseCookie(req.headers.cookie, SESSION_COOKIE)))
-        return reply.code(403).send({ error: '请开启 MusicHub 登录鉴权并使用网页登录' })
+      if (!hasWebSession(req) && !(isKeyCall(req) && speakerEnabled() && clientRoutes.has(`${req.method} ${req.routeOptions.url}`)))
+        return reply.code(403).send({ code: 'speaker_not_authorized', error: '请使用网页登录或为 APPKEY 授予小爱音箱权限' })
       if (req.method === 'POST' && req.headers['x-musichub-speaker'] !== '1')
         return reply.code(403).send({ error: '需要网页操作' })
     })
