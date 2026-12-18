@@ -4,10 +4,7 @@
     list = $('#sl-items'),
     detail = $('#sl-detail'),
     pages = $('#sl-pages')
-  const info = $('#sl-info'),
-    modal = $('#sl-import'),
-    speaker = $('#sl-speaker'),
-    confirmButton = $('#sl-confirm')
+  const info = $('#sl-info')
   let mode = '',
     selected = '',
     page = 1,
@@ -23,7 +20,9 @@
   const clock = (ms) =>
     ms == null ? '—' : `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}`
   const origin = (item) =>
-    item.kind === 'voice' ? '语音点歌' : `网页推送 · ${PLATFORM_NAME[item.source] || item.source}`
+    [item.kind === 'takeover' ? '语音接管' : '网页推送', PLATFORM_NAME[item.source] || item.source]
+      .filter(Boolean)
+      .join(' · ')
   const song = (item) => [item.title, item.artist].filter(Boolean).join(' · ')
   const progress = (item) => (item.position == null ? '' : ` · ${clock(item.position)} / ${clock(item.duration)}`)
   const post = (path, body = {}) =>
@@ -34,14 +33,11 @@
     })
   function select(id, focus = false) {
     selected = id
-    if (mode === 'history') {
-      openSection('xiaoai', 2)
-      return
-    }
     const version = ++detailVersion
     for (const button of list.children) button.setAttribute('aria-pressed', String(button.dataset.id === id))
     detail.hidden = false
-    detail.textContent = '正在读取流转节点…'
+    detail.textContent = '正在读取播放详情…'
+    detail.scrollTop = 0
     fetchJSON(api + '/history/' + encodeURIComponent(id))
       .then((item) => {
         if (version !== detailVersion) return
@@ -51,17 +47,15 @@
           li.append(el('time', stamp(event.at)), el('span', event.label))
           steps.append(li)
         }
+        const link = el('a', `ID ${item.id}`, 'sl-trace-link')
+        link.href = `#/xiaoai/traces/${encodeURIComponent(item.id)}`
+        link.title = '打开此播放记录的独立链接'
         detail.replaceChildren(
           el('h3', song(item)),
-          el('p', `${item.speaker} · ${origin(item)}`),
-          el('code', `ID ${item.id}`),
+          el('p', `${item.speaker} · ${origin(item)} · ${item.result}${progress(item)}`),
+          link,
           steps,
-          el(
-            'small',
-            item.kind === 'voice'
-              ? '语音识别不代表实际播放。'
-              : '进度为设备最近上报值。音频传输完成不代表播放完毕，设备可能已切换到其他内容。',
-          ),
+          el('small', '进度为设备最近上报值。音频传输完成不代表播放完毕，设备可能已切换到其他内容。'),
         )
         if (focus && matchMedia('(max-width: 960px)').matches) detail.scrollIntoView({ block: 'start' })
       })
@@ -69,6 +63,7 @@
         if (version === detailVersion) detail.textContent = e.message
       })
   }
+  const traceId = () => location.hash.match(/^#\/xiaoai\/traces\/([\w-]{1,128})$/)?.[1]
   async function load() {
     const version = ++request
     detailVersion++
@@ -78,6 +73,11 @@
     pages.replaceChildren()
     info.textContent = '正在读取记录…'
     const args = new URLSearchParams(new FormData(form))
+    const id = traceId()
+    if (id) {
+      args.set('q', id)
+      select(id)
+    }
     args.set('page', page)
     for (const key of ['from', 'to'])
       if (args.get(key)) {
@@ -102,8 +102,10 @@
         return
       }
       info.textContent = data.total
-        ? `共 ${data.total} 条 · 保留 90 天 · ${mode === 'history' ? '选择一条查看歌曲流转' : '时间按本地时区显示'}`
-        : '没有符合条件的记录。推送歌曲后可在此查看，语音点歌需手动导入。'
+        ? `共 ${data.total} 条 · 仅含 MusicHub 推送和接管尝试（含失败） · 保留 90 天`
+        : id
+          ? '未找到对应记录，可能已过期或被清空。'
+          : '没有符合条件的播放记录。此处仅显示 MusicHub 的网页推送和语音接管尝试，包含失败记录。'
       for (const item of data.rows) {
         const button = el('button', null, 'sl-item')
         button.dataset.id = item.id
@@ -118,8 +120,8 @@
         button.onclick = () => select(item.id, true)
         list.append(button)
       }
-      if (mode === 'traces' && data.rows.length)
-        select(data.rows.find((r) => r.id === selected)?.id || data.rows[0].id)
+      if (id) list.firstElementChild?.setAttribute('aria-pressed', 'true')
+      else if (data.rows.length) select(data.rows.find((r) => r.id === selected)?.id || data.rows[0].id)
       if (data.total > 20) {
         const count = Math.ceil(data.total / 20)
         for (const [label, delta] of [
@@ -130,6 +132,8 @@
           b.disabled = page + delta < 1 || page + delta > count
           b.onclick = () => {
             page += delta
+            list.scrollTop = 0
+            info.scrollIntoView({block:'start'})
             load()
           }
           pages.append(b)
@@ -140,40 +144,60 @@
       if (version === request) info.textContent = e.message
     }
   }
-  form.onsubmit = (e) => {
-    e.preventDefault()
+  function filter() {
+    if (mode !== 'traces') return
+    if (traceId()) recordMenuRoute('#/xiaoai/traces')
     page = 1
     selected = ''
     load()
   }
-  form.onreset = () => {
-    page = 1
-    selected = ''
-    queueMicrotask(() => {
-      if (mode) load()
-    })
+  form.onsubmit = (e) => {
+    e.preventDefault()
+    filter()
   }
+  form.onreset = () => queueMicrotask(filter)
   const cloud = $('#sl-dialogues'),
     target = $('#sl-device'),
     messages = $('#sl-messages')
   const earlier = $('#sl-earlier'),
     messageStatus = $('#sl-message-status')
-  let cursor = null
-  function toggleCloud(active) {
-    request++
-    detailVersion++
-    cloud.hidden = !active
-    for (const node of [form, info, $('#sl-layout'), $('#sl-voice'), $('#sl-clear')]) node.hidden = active
-    $('#sl-local').setAttribute('aria-pressed', String(!active))
-    $('#sl-cloud').setAttribute('aria-pressed', String(active))
-    messages.replaceChildren()
-    target.replaceChildren()
-    earlier.hidden = true
-    cursor = null
+  let cursor = null,
+    previousDevice = '',
+    returnTo = null
+  function conversation(row, before) {
+    const article = el('article')
+    const user = el('p', row.query || '未返回识别文字', 'sl-user')
+    article.append(el('time', row.time ? stamp(row.time) : '时间未知'), user, el('span', '小爱', 'sl-name'))
+    for (const reply of row.replies) article.append(el('p', reply, 'sl-reply'))
+    if (!row.replies.length) article.append(el('small', '小米未返回文字回复'))
+    if (row.music || row.trace || row.origin === 'xiaomi' || row.origin === 'hub') {
+      const meta = el('div', null, 'sl-meta')
+      const hub = row.origin === 'hub',
+        native = row.origin === 'xiaomi'
+      const label = hub ? 'MusicHub · 已取流' : native ? '小爱原生 · 音频响应' : '播放来源未确认'
+      const source = el('span', label, hub ? 'sl-hub' : native ? 'sl-native' : 'sl-unknown')
+      source.title = hub
+        ? '音箱请求了 MusicHub 音频，不代表已听完。'
+        : native
+          ? '小米返回了音频响应，不代表已听完。'
+          : '尚未确认音频来源。'
+      meta.append(source)
+      if (row.result) meta.append(el('span', row.result))
+      if (row.trace) {
+        const link = el('a', '查看播放记录 →')
+        link.href = `#/xiaoai/traces/${encodeURIComponent(row.trace)}`
+        link.onclick = () => {
+          returnTo = { device: target.value, before, trace: row.trace }
+        }
+        meta.append(link)
+      }
+      article.append(meta)
+    }
+    return article
   }
-  async function conversations(append = false, refreshDevices = false) {
+  async function conversations(append = false, refreshDevices = false, restore = null) {
     const version = ++request
-    const before = append ? cursor : null
+    let before = append ? cursor : (restore?.before ?? null)
     if (!append) {
       messages.replaceChildren()
       cursor = null
@@ -182,7 +206,7 @@
     messageStatus.textContent = '正在读取米家对话…'
     try {
       if (refreshDevices || !target.value) {
-        let previous = target.value
+        let previous = target.value || previousDevice
         try {
           previous ||= localStorage.getItem('hub-speaker')
         } catch {}
@@ -195,17 +219,17 @@
           return
         }
       }
+      previousDevice = target.value
+      if (restore && restore.device !== target.value) before = null
       const { rows, next } = await post('/conversations', { device: target.value, before })
       if (request !== version) return
       for (const row of rows) {
-        const article = el('article')
-        article.append(
-          el('time', row.time ? stamp(row.time) : '时间未知'),
-          el('strong', row.query || '未返回识别文字'),
-        )
-        for (const reply of row.replies) article.append(el('p', reply))
-        if (!row.replies.length) article.append(el('small', '小米未返回文字回复'))
+        const article = conversation(row, before)
         messages.append(article)
+        if (restore && restore.trace === row.trace) {
+          article.classList.add('sl-focus')
+          article.scrollIntoView({ block: 'center' })
+        }
       }
       cursor = next
       earlier.hidden = !cursor
@@ -218,23 +242,12 @@
       earlier.hidden = !cursor
     }
   }
-  $('#sl-cloud').onclick = () => {
-    if (cloud.hidden) {
-      toggleCloud(true)
-      conversations()
-    }
-  }
-  $('#sl-local').onclick = () => {
-    if (!cloud.hidden) {
-      toggleCloud(false)
-      load()
-    }
-  }
   target.onchange = () => conversations()
   earlier.onclick = () => conversations(true)
   $('#sl-refresh').onclick = () => (cloud.hidden ? load() : conversations(false, true))
   $('#sl-clear').onclick = async () => {
-    if (!confirm('清空当前小米账号的全部使用记录和流转详情？包括筛选范围外的记录，无法恢复。')) return
+    if (!confirm('清空当前小米账号的全部播放记录和流转详情？包括筛选范围外的记录，无法恢复。不会删除米家对话。'))
+      return
     try {
       await post('/history/clear')
       form.reset()
@@ -242,49 +255,41 @@
       toast(e.message)
     }
   }
-  $('#sl-voice').onclick = async () => {
-    modal.showModal()
-    speaker.replaceChildren()
-    confirmButton.disabled = true
-    const notice = $('#sl-notice')
-    notice.textContent = '正在获取设备…'
-    try {
-      const { devices } = await fetchJSON(api + '/devices')
-      for (const d of devices) speaker.add(new Option(d.name + ' · ' + d.hardware, d.id))
-      notice.textContent = devices.length ? '' : '请先连接小米账号并确认设备在线。'
-      confirmButton.disabled = !devices.length
-    } catch (e) {
-      notice.textContent = e.message
-    }
-  }
-  $('#sl-cancel').onclick = () => modal.close()
-  confirmButton.onclick = async () => {
-    confirmButton.disabled = true
-    try {
-      const { added } = await post('/voice/import', { device: speaker.value, confirm: true })
-      modal.close()
-      toast(`新增 ${added} 条语音点歌记录`)
-      form.reset()
-    } catch (e) {
-      $('#sl-notice').textContent = e.message
-      confirmButton.disabled = false
-    }
-  }
   window.speakerLog = (tab) => {
     mode = tab
-    toggleCloud(false)
-    $('#sl-tabs').hidden = tab !== 'history'
     request++
     detailVersion++
-    if (modal.open) modal.close()
+    messages.replaceChildren()
+    target.replaceChildren()
+    list.replaceChildren()
+    detail.replaceChildren()
+    earlier.hidden = true
+    cursor = null
     if (!mode) {
-      list.replaceChildren()
-      detail.replaceChildren()
+      returnTo = null
+      previousDevice = ''
       return
     }
-    $('#sl-heading').textContent = tab === 'history' ? '使用记录' : '歌曲流转'
-    $('#sl-layout').classList.toggle('sl-split', tab === 'traces')
+    cloud.hidden = tab !== 'history'
+    for (const node of [form, info, $('#sl-layout'), $('#sl-clear')]) node.hidden = tab !== 'traces'
+    $('#sl-heading').textContent = tab === 'history' ? '对话记录' : '播放记录'
+    const id = traceId()
+    $('#sl-back').hidden = !returnTo
+    if (tab === 'history') {
+      $('#sl-back').hidden = true
+      conversations(false, true, returnTo)
+      returnTo = null
+      return
+    }
+    if (id) {
+      for (const key of ['device', 'kind', 'from', 'to']) form.elements[key].value = ''
+      form.elements.q.value = id
+      selected = id
+      page = 1
+    } else if (form.elements.q.value === selected) {
+      form.elements.q.value = ''
+    }
     load()
   }
-  if (currentSection === 'xiaoai' && currentSub) window.speakerLog(currentSub)
+  if (currentSection === 'xiaoai' && ['history', 'traces'].includes(currentSub)) window.speakerLog(currentSub)
 })()

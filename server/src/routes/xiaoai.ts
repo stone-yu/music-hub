@@ -11,18 +11,20 @@ import { readMedia, resolveMedia, type Track, type Media } from '../core/xiaoai/
 import { library } from '../core/library/cache.js'
 import { speakerHistory, type Filter } from '../core/xiaoai/history.js'
 import { supportsText } from '../core/xiaoai/miot.js'
+import { Takeover, isMusic, type TakeoverContext } from '../core/xiaoai/takeover.js'
 
 const key = () => randomBytes(24).toString('hex')
 const api = '/api/v1/xiaoai'
-type State = { base: string; session?: Session }
+type Preference = { device: string; enabled: boolean; priority: 'local' | 'network' }
+type State = { base: string; session?: Session; takeover?: Preference[] }
 type Options = {
   dir?: string
-  mina?: Pick<Mina, 'start' | 'poll' | 'devices' | 'command'> &
-    Partial<Pick<Mina, 'voice' | 'conversations' | 'execute'>>
+  mina?: Pick<Mina, 'start' | 'poll' | 'devices' | 'command'> & Partial<Pick<Mina, 'conversations' | 'execute'>>
   search?: typeof searchService.searchAggregate
   resolve?: typeof resolveMedia
   read?: typeof readMedia
   now?: () => number
+  intervalMs?: number
 }
 
 function baseUrl(raw: unknown) {
@@ -86,6 +88,8 @@ export async function xiaoaiRoutes(app: FastifyInstance, options: Options = {}) 
     playing?: boolean
     ended?: boolean
     attempts: number
+    queue?: boolean
+    remaining?: number
   }
   const tickets = new Map<string, Ticket>()
   function drop(key: string, reason: string) {
@@ -101,6 +105,7 @@ export async function xiaoaiRoutes(app: FastifyInstance, options: Options = {}) 
     if (ticket && !ticket.ended && [...tickets.values()].includes(ticket) && res.status !== undefined) {
       const label = ['已停止', '播放中', '已暂停', '空闲'][res.status] || '未知'
       if (ticket.fetched && res.status === 1) ticket.playing = true
+      if (res.status === 1 && res.duration && res.position != null) ticket.remaining = res.duration - res.position
       if (ticket.playing && (res.status === 0 || res.status === 3)) ticket.ended = true
       history.record(
         ticket.trace,
@@ -110,6 +115,17 @@ export async function xiaoaiRoutes(app: FastifyInstance, options: Options = {}) 
         ticket.fetched && !ticket.ended ? res.position : undefined,
         ticket.fetched && res.duration ? res.duration : undefined,
       )
+      if (
+        ticket.ended &&
+        ticket.queue &&
+        !active.has(device) &&
+        ticket.remaining != null &&
+        ticket.remaining >= 0 &&
+        ticket.remaining <= 12000
+      ) {
+        ticket.queue = false
+        void engine.advance(device).catch(() => history.record(ticket.trace, '自动续播未完成', undefined, true))
+      }
     }
     return res
   }
@@ -134,17 +150,28 @@ export async function xiaoaiRoutes(app: FastifyInstance, options: Options = {}) 
         }
         observe(token, session)
       },
-      t.playing ? 30000 : 10000,
+      t.queue && t.playing && t.remaining != null
+        ? Math.max(2000, Math.min(t.remaining - 5000, 30000))
+        : t.playing
+          ? 30000
+          : 10000,
     ).unref()
   }
   const active = new Set<string>()
-  function save(next: State) {
+  function save(next: State, preferencesOnly = false) {
     mkdirSync(dir, { recursive: true })
     const tmp = file + '.' + key()
     writeFileSync(tmp, JSON.stringify(next), { mode: 0o600, flag: 'wx' })
     renameSync(tmp, file)
+    if (preferencesOnly) {
+      state.takeover = next.takeover
+      return
+    }
+    for (const id of running) engine.stop(id)
+    running.clear()
     state = next
     for (const k of tickets.keys()) drop(k, '配置变更，链接失效')
+    synchronize()
   }
   function expire() {
     if (pairing && pairing.expires <= now()) pairing = undefined
@@ -160,6 +187,9 @@ export async function xiaoaiRoutes(app: FastifyInstance, options: Options = {}) 
     }
   }, 3600000).unref()
   app.addHook('onClose', async () => {
+    closed = true
+    engine.close()
+    clearTimeout(retry)
     clearInterval(sweep)
     clearInterval(prune)
     for (const k of tickets.keys()) drop(k, '服务关闭')
@@ -167,6 +197,191 @@ export async function xiaoaiRoutes(app: FastifyInstance, options: Options = {}) 
   function revoke(device: string, keep = '') {
     for (const [k, t] of tickets) if (t.device === device && k !== keep) drop(k, keep ? '已切歌' : '停止指令已送达')
   }
+  async function dispatch(
+    session: Session,
+    speaker: Speaker,
+    trace: string,
+    media: Media,
+    pushedTitle: string,
+    mode = 'auto',
+    queue = false,
+  ) {
+    if (session !== state.session || !media.valid() || closed || !state.base)
+      throw new SpeakerError('配置已变更，请重新推送')
+    const device = speaker.id,
+      token = key()
+    const command = playCommand(speaker.hardware, `${state.base}/speaker-media/${token}.mp3`, mode)
+    history.record(trace, '生成单曲临时链接 · 1 小时')
+    history.record(trace, `请求小米云 · ${command.method}`)
+    const next: Ticket = {
+      media,
+      device,
+      until: now() + 3600000,
+      fetched: false,
+      trace,
+      attempts: 0,
+      pushedTitle,
+      queue,
+    }
+    tickets.set(token, next)
+    try {
+      await mina.command(session, device, command)
+    } catch (err) {
+      tickets.delete(token)
+      throw err
+    }
+    if (!tickets.has(token)) throw new SpeakerError('配置已变更，请重新推送')
+    history.record(trace, '小米云接受指令', next.fetched ? undefined : '等待取流')
+    revoke(device, token)
+    observe(token, session)
+    return { ok: true, trace }
+  }
+
+  let closed = false,
+    retry: NodeJS.Timeout | undefined
+  const runs = new WeakMap<AbortSignal, { trace: string; sent: boolean }>()
+  const enabled = (id: string) => state.takeover?.find((p) => p.device === id && p.enabled)
+  function target(device: string, signal: AbortSignal) {
+    const session = state.session,
+      speaker = speakers.find((d) => d.id === device)
+    if (signal.aborted || !session || !speaker || !enabled(device) || !config.auth.enabled || closed || !state.base)
+      throw new SpeakerError('语音接管已停止')
+    return { session, speaker }
+  }
+  function runFor(device: string, ctx: TakeoverContext) {
+    const { session, speaker } = target(device, ctx.signal)
+    let run = runs.get(ctx.signal)
+    if (!run) {
+      const trace = history.begin(
+        session.uid,
+        speaker,
+        '音乐搜索',
+        '等待匹配',
+        '',
+        undefined,
+        ctx.trigger === 'auto' ? 'auto' : ctx,
+      )
+      run = { trace, sent: false }
+      runs.set(ctx.signal, run)
+      history.record(trace, enabled(device)?.priority === 'network' ? '优先搜索网络曲库' : '优先搜索 Navidrome')
+      ctx.signal.addEventListener(
+        'abort',
+        () => {
+          if (!run?.sent) history.record(trace, '请求过期或被新操作取消', '已取消')
+        },
+        { once: true },
+      )
+    }
+    return { session, speaker, run }
+  }
+  const engine = new Takeover({
+    now,
+    intervalMs: options.intervalMs,
+    search,
+    poll: async (device, signal) => {
+      const { session, speaker } = target(device, signal)
+      if (!mina.conversations) throw new SpeakerError('无法读取对话')
+      const { rows } = await mina.conversations(session, speaker, now(), signal)
+      return rows
+    },
+    started(device, ctx) {
+      runFor(device, ctx)
+    },
+    miss(_device, ctx) {
+      const run = runs.get(ctx.signal)
+      if (run && !run.sent) {
+        run.sent = true
+        history.matched(run.trace, '音乐搜索', '未匹配到可播放歌曲', '')
+        history.record(run.trace, '没有可用歌曲，不打断小爱原生播放', '未接管', true)
+      }
+    },
+    async play(device, track, ctx) {
+      const { session, speaker, run } = runFor(device, ctx)
+      const local = track.kind === 'nav' ? library.peekSong(track.id) : undefined
+      const source = track.kind === 'net' ? track.platform : 'Navidrome'
+      const title = track.kind === 'net' ? track.song.name : local?.title
+      const artist = track.kind === 'net' ? track.song.singer : local?.artist
+      const label = [title, artist].filter(Boolean).join(' · ')
+      history.record(run.trace, `尝试 ${source} · ${label}`)
+      let media: Media
+      try {
+        media = await resolve(track, (label, bad) => {
+          if (!ctx.signal.aborted) history.record(run.trace, label, undefined, bad)
+        })
+      } catch {
+        if (!ctx.signal.aborted) history.record(run.trace, `${source} 取链失败，继续匹配`, undefined, true)
+        return false
+      }
+      target(device, ctx.signal)
+      if (!media.valid()) return false
+      run.sent = true
+      if (active.has(device)) {
+        history.record(run.trace, '设备正在处理其他指令', '未接管', true)
+        throw new SpeakerError('设备忙')
+      }
+      active.add(device)
+      try {
+        history.matched(run.trace, source, title || '未知歌曲', artist || '')
+        await dispatch(session, speaker, run.trace, media, label, 'auto', true)
+        return true
+      } catch (err) {
+        history.record(run.trace, err instanceof SpeakerError ? err.message : '小米云指令失败', '推送失败', true)
+        throw err
+      } finally {
+        active.delete(device)
+      }
+    },
+  })
+  const running = new Set<string>()
+  function synchronize() {
+    const desired = (state.takeover || []).filter(
+      (p) =>
+        p.enabled &&
+        state.session &&
+        state.base &&
+        config.auth.enabled &&
+        !closed &&
+        speakers.some((s) => s.id === p.device),
+    )
+    for (const id of running)
+      if (!desired.some((p) => p.device === id)) {
+        engine.stop(id)
+        running.delete(id)
+      }
+    for (const p of desired)
+      if (!engine.state(p.device)?.running) {
+        engine.start(p.device, p.priority === 'network' ? 'net' : 'nav')
+        running.add(p.device)
+      }
+  }
+  function preference(device: string) {
+    const pref = state.takeover?.find((p) => p.device === device),
+      health = engine.state(device)
+    return {
+      enabled: !!pref?.enabled,
+      priority: pref?.priority || 'local',
+      status: !pref?.enabled
+        ? '未开启'
+        : health?.failures
+          ? '读取失败，正在重试'
+          : health?.ready
+            ? '正在接收新点歌'
+            : '正在同步最新对话',
+    }
+  }
+  async function resume() {
+    const session = state.session
+    if (!session || !config.auth.enabled || !state.base || !state.takeover?.some((p) => p.enabled) || closed) return
+    try {
+      const found = await mina.devices(session)
+      if (session !== state.session || closed) return
+      speakers = found
+      synchronize()
+    } catch {
+      if (!closed && session === state.session) retry = setTimeout(resume, 60000).unref()
+    }
+  }
+  void resume()
   app.setErrorHandler((err, _req, reply) => {
     if (err instanceof SpeakerError) return reply.code(502).send({ error: err.message })
     return reply.code(502).send({ error: '操作失败，请检查服务连接和配置后重试' })
@@ -213,6 +428,12 @@ export async function xiaoaiRoutes(app: FastifyInstance, options: Options = {}) 
           throw new Error('推流已取消')
         }
         if (req.method === 'GET' && response.ok && response.body) {
+          if (!ticket.fetched)
+            try {
+              history.fetched(trace)
+            } catch {
+              app.log.warn('音箱取流标记写入失败')
+            }
           history.record(trace, `开始转发音频 · HTTP ${response.status}`, ticket.fetched ? undefined : '已取流')
           if (!ticket.fetched && ticket.attempts >= 3 && state.session) observe(req.params.ticket, state.session)
           ticket.fetched = true
@@ -262,18 +483,25 @@ export async function xiaoaiRoutes(app: FastifyInstance, options: Options = {}) 
           return reply.code(400).send({ error: '无效的对话时间' })
         const result = await mina.conversations(session, speaker, before)
         if (session !== state.session) throw new SpeakerError('账号已变更，请重新选择音箱')
-        return result
+        return {
+          ...result,
+          rows: result.rows.map((row) => {
+            const link = history.association(session.uid, speaker.id, row)
+            const music = !!link || isMusic(row.query)
+            return {
+              ...row,
+              music,
+              origin: link?.fetched ? 'hub' : music && row.audio ? 'xiaomi' : 'unknown',
+              trace: link?.trace,
+              result: link?.result,
+            }
+          }),
+        }
       },
     )
-    panel.post<{ Body: { device: string; confirm: boolean } }>(api + '/voice/import', async (req, reply) => {
-      const session = state.session,
-        speaker = speakers.find((d) => d.id === req.body?.device)
-      if (!session || !speaker || req.body?.confirm !== true || !mina.voice)
-        return reply.code(400).send({ error: '请先选择音箱并确认本次读取' })
-      const records = await mina.voice(session, speaker)
-      if (session !== state.session) throw new SpeakerError('账号已变更')
-      return { added: history.voice(session.uid, speaker, records) }
-    })
+    panel.post(api + '/voice/import', async (_req, reply) =>
+      reply.code(410).send({ error: '请刷新页面，改用「对话记录」查看米家问答' }),
+    )
     panel.post<{ Body: { base: string } }>(api + '/address', async (req, reply) => {
       const base = baseUrl(req.body?.base)
       if (!base) return reply.code(400).send({ error: '请填写音箱可访问的 MusicHub 地址，不能使用本机回环地址' })
@@ -309,9 +537,11 @@ export async function xiaoaiRoutes(app: FastifyInstance, options: Options = {}) 
       const devices = await mina.devices(session)
       if (session !== state.session) throw new SpeakerError('账号已变更，请刷新设备')
       speakers = devices
+      synchronize()
       return {
         devices: devices.map(({ id, name, hardware, presence, miotDid }) => ({
           id,
+          takeover: preference(id),
           name,
           hardware,
           presence,
@@ -325,6 +555,25 @@ export async function xiaoaiRoutes(app: FastifyInstance, options: Options = {}) 
                 : undefined,
         })),
       }
+    })
+    panel.post<{ Body: Preference }>(api + '/takeover', { bodyLimit: 1024 }, async (req, reply) => {
+      const { device, enabled, priority } = req.body || {}
+      if (
+        !state.session ||
+        !speakers.some((d) => d.id === device) ||
+        typeof enabled !== 'boolean' ||
+        !['local', 'network'].includes(priority)
+      )
+        return reply.code(400).send({ error: '请确认设备和曲库优先级' })
+      if (enabled && !state.base) return reply.code(409).send({ error: '请先保存音箱取歌地址' })
+      const takeover = (state.takeover || []).filter((p) => p.device !== device)
+      takeover.push({ device, enabled, priority })
+      save({ ...state, takeover }, true)
+      engine.stop(device)
+      running.delete(device)
+      for (const ticket of tickets.values()) if (ticket.device === device) ticket.queue = false
+      synchronize()
+      return preference(device)
     })
     type Action = {
       device: string
@@ -349,9 +598,11 @@ export async function xiaoaiRoutes(app: FastifyInstance, options: Options = {}) 
           ...(await status(session, device, ticket)),
           fetched: ticket?.fetched ?? null,
           pushedTitle: ticket?.fetched && !ticket.ended ? ticket.pushedTitle : undefined,
+          takeover: preference(device),
         }
       }
       if (active.has(device)) return reply.code(409).send({ error: '音箱正在处理上一条指令' })
+      if (['push', 'stop'].includes(action)) engine.reset(device)
       active.add(device)
       let trace: string | undefined
       try {
@@ -412,24 +663,8 @@ export async function xiaoaiRoutes(app: FastifyInstance, options: Options = {}) 
         if (net) history.record(trace, '匹配网络搜索结果')
         const media = await resolve(track, (label, bad) => history.record(trace!, label, undefined, bad))
         if (current !== state || !media.valid()) throw new SpeakerError('配置已变更，请重新推送')
-        const token = key()
-        const command = playCommand(speaker.hardware, `${current.base}/speaker-media/${token}.mp3`, mode)
-        history.record(trace, '生成单曲临时链接 · 1 小时')
-        history.record(trace, `请求小米云 · ${command.method}`)
         const pushedTitle = [local?.title || net?.name, local?.artist || net?.singer].filter(Boolean).join(' · ')
-        const next = { media, device, until: now() + 3600000, fetched: false, trace, attempts: 0, pushedTitle }
-        tickets.set(token, next)
-        try {
-          await mina.command(session, device, command)
-        } catch (err) {
-          tickets.delete(token)
-          throw err
-        }
-        if (current !== state || !tickets.has(token)) throw new SpeakerError('配置已变更，请重新推送')
-        history.record(trace, '小米云接受指令', next.fetched ? undefined : '等待取流')
-        revoke(device, token)
-        observe(token, session)
-        return { ok: true, trace }
+        return await dispatch(session, speaker, trace, media, pushedTitle, mode)
       } catch (err) {
         if (trace)
           history.record(trace, err instanceof SpeakerError ? err.message : '音源或设备服务异常', '推送失败', true)

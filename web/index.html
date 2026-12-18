@@ -9,8 +9,8 @@
   <link rel="stylesheet" href="/studio.css?v=17" />
   <link rel="stylesheet" href="/track-workspace.css?v=1" />
   <link rel="stylesheet" href="/now-playing.css?v=1" />
-  <link rel="stylesheet" href="/home-search.css?v=3" />
-  <link rel="stylesheet" href="/speaker-log.css?v=2" />
+  <link rel="stylesheet" href="/home-search.css?v=4" />
+  <link rel="stylesheet" href="/speaker-log.css?v=3" />
 </head>
 <body>
   <aside class="sidebar" id="sidebar"><div class="sidebar-branding"><div class="island-mark" aria-hidden="true"><svg viewBox="0 0 28 20" fill="currentColor"><path d="M2 15c1-5 7-11 10-11 4 0 5 4 8 4 3 0 6 4 6 7 0 1-1 1-2 1H4c-1 0-2 0-2-1z"/><path d="M7 14q3-3 7-1t7 0" fill="none" stroke="var(--ink)" stroke-width="1.2" stroke-linecap="round"/></svg></div><strong>MusicHub</strong></div><nav class="section-switcher" aria-label="主分类">
@@ -100,30 +100,24 @@
     </section>
 
     <section id="view-speaker-log" class="view" aria-label="音箱记录">
-      <header class="sl-head"><h2 id="sl-heading">使用记录</h2><button id="sl-refresh">刷新</button><button id="sl-voice">导入语音点歌</button><button id="sl-clear">清空记录</button></header>
-      <div id="sl-tabs" role="group" aria-label="记录来源"><button id="sl-local" aria-pressed="true">播放记录</button><button id="sl-cloud" aria-pressed="false">米家对话</button></div>
+      <header class="sl-head"><h2 id="sl-heading">对话记录</h2><a id="sl-back" href="#/xiaoai/history" hidden>← 返回对话</a><button id="sl-refresh">刷新</button><button id="sl-clear" hidden>清空播放记录</button></header>
       <section id="sl-dialogues" hidden>
-        <label>音箱 <select id="sl-device" aria-label="对话所属音箱"></select></label>
-        <span>按设备查看小米返回的全部问答，不保存到本地。</span>
-        <div id="sl-messages"></div>
+        <div class="sl-device-row"><label>音箱 <select id="sl-device" aria-label="对话所属音箱"></select></label>
+          <span>本页按需读取米家对话，不保存完整问答。开启语音接管后，服务端会另行读取指令并记录匹配的歌曲。请注意家庭成员隐私。</span>
+        </div>
+        <div id="sl-messages" aria-label="米家对话，最新在前"></div>
         <p id="sl-message-status" role="status"></p>
         <button id="sl-earlier" hidden>查看更早的对话</button>
       </section>
-      <form id="sl-filter">
+      <form id="sl-filter" hidden>
         <input name="q" type="search" maxlength="150" aria-label="搜索歌曲、歌手或追踪 ID" placeholder="歌曲、歌手或追踪 ID">
         <select name="device" aria-label="按设备筛选"><option value="">全部音箱</option></select>
-        <select name="kind" aria-label="按触发方式筛选"><option value="">全部方式</option><option value="web">网页推送</option><option value="voice">语音点歌</option></select>
+        <select name="kind" aria-label="按触发方式筛选"><option value="">全部方式</option><option value="web">网页推送</option><option value="takeover">语音接管</option></select>
         <label>从 <input type="date" name="from"></label><label>至 <input type="date" name="to"></label>
         <button type="submit">筛选</button><button type="reset">重置</button>
       </form>
       <p id="sl-info" role="status"></p>
-      <div id="sl-layout"><div><div id="sl-items"></div><div id="sl-pages"></div></div><section id="sl-detail" aria-label="流转详情" hidden></section></div>
-      <dialog id="sl-import" aria-labelledby="sl-import-title"><h2 id="sl-import-title">导入语音点歌</h2>
-        <p>仅本次读取所选音箱最近最多 20 条识别记录，按关键词提取疑似点歌内容。可能误判，不保存原始对话或回复，不会自动点歌。</p>
-        <p>记录保留 90 天，本网站其他登录者也可查看。请先征得家庭成员同意。</p>
-        <select id="sl-speaker" aria-label="要同步的音箱"></select><p id="sl-notice" role="status"></p>
-        <button id="sl-cancel">取消</button> <button id="sl-confirm">同意并读取一次</button>
-      </dialog>
+      <div id="sl-layout" class="sl-split" hidden><div><div id="sl-items"></div><div id="sl-pages"></div></div><section id="sl-detail" aria-label="播放详情" hidden></section></div>
     </section>
 
     <!-- 热榜歌曲页 -->
@@ -373,25 +367,28 @@
   <div class="float-backdrop" id="float-backdrop"></div>
 
 
-  <aside id="speaker-bar" aria-label="小爱音箱播放信息" hidden>
-    <button id="speaker-bar-open" type="button" title="管理小爱音箱">
+  <!-- 全局播放器 -->
+  <div id="global-player" class="global-player">
+    <div class="gp-sources">
+    <aside id="speaker-bar" class="gp-segment" aria-label="小爱音箱播放信息" hidden>
+    <button id="speaker-bar-open" type="button" title="小爱音箱遥控器" aria-haspopup="dialog" aria-controls="speaker-dialog">
       <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="5" y="2" width="14" height="20" rx="4"/><circle cx="12" cy="14" r="4"/><circle cx="12" cy="6" r="1"/></svg>
       <span id="speaker-bar-device"></span><strong id="speaker-bar-track"></strong>
       <span id="speaker-bar-state"></span><span id="speaker-bar-time"></span><span id="speaker-bar-volume"></span>
     </button>
     <button id="speaker-bar-refresh" type="button" aria-label="刷新音箱播放状态" title="刷新音箱播放状态"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2 6M20 4v7h-7"/></svg></button>
-  </aside>
-
-  <!-- 全局播放器 -->
-  <div id="global-player" class="global-player">
-    <button type="button" id="gp-open-player" class="gp-segment gp-track" title="展开播放页" aria-label="展开播放页" aria-haspopup="dialog" aria-controls="now-playing">
+    </aside>
+    <div class="gp-segment gp-combined">
+    <button type="button" id="gp-open-player" class="gp-track" title="展开播放页" aria-label="展开播放页" aria-haspopup="dialog" aria-controls="now-playing">
       <span id="gp-icon" class="gp-icon" aria-hidden="true"></span>
       <span class="gp-info"><span id="gp-title" class="gp-title">未播放</span><span id="gp-sub" class="gp-sub">试听</span></span>
     </button>
-    <div id="gp-progress" class="gp-segment gp-progress-wrap gp-progress" role="slider" tabindex="0" aria-label="播放进度" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" aria-disabled="true">
+    <div id="gp-progress" class="gp-progress-wrap gp-progress" role="slider" tabindex="0" aria-label="播放进度" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" aria-disabled="true">
       <div id="gp-progress-fill" class="gp-progress-fill"></div>
       <span id="gp-current" class="gp-time">0:00</span>
       <span id="gp-duration" class="gp-time">0:00</span>
+    </div>
+    </div>
     </div>
     <div class="gp-segment gp-transport" role="group" aria-label="播放控制">
     <button id="gp-prev" class="gp-queue-btn" title="上一首"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zM9.5 12l8.5 6V6z"/></svg></button>
@@ -491,11 +488,22 @@
         </section>
         <div class="hub-tools"><button data-op="play">继续</button><button data-op="pause">暂停</button><button data-op="stop">停止</button><button data-op="status">查状态</button></div>
         <label class="hub-tools">音量 <input type="range" min="0" max="100" id="speaker-volume" disabled><output id="speaker-level">—</output></label>
-        <label class="hub-tools">推流方式 <select id="speaker-mode"><option value="auto">按型号自动选择</option><option value="url">URL 直推</option><option value="music">音乐模式</option><option value="music_type">音乐模式（MUSIC）</option></select></label>
+        <label class="hub-tools" id="speaker-mode-row">推流方式 <select id="speaker-mode"><option value="auto">按型号自动选择</option><option value="url">URL 直推</option><option value="music">音乐模式</option><option value="music_type">音乐模式（MUSIC）</option></select></label>
         <form id="speaker-command">
           <label for="speaker-text">给小爱发指令</label>
           <div class="hub-tools"><input id="speaker-text" type="text" maxlength="100" autocomplete="off" placeholder="例如：播放周杰伦的晴天" aria-describedby="speaker-text-help" required><button id="speaker-text-send" type="submit">发送指令</button></div>
           <small id="speaker-text-help"></small>
+        </form>
+        <details id="speaker-recent">
+          <summary>最近问答</summary>
+          <div class="hub-tools"><small>只读取所选设备的最近 5 条对话，不保存。</small><button id="speaker-recent-refresh" type="button">刷新</button></div>
+          <div id="speaker-answers" aria-live="polite"></div>
+        </details>
+        <form id="speaker-takeover" hidden>
+          <label><input id="speaker-takeover-enabled" type="checkbox"> 语音点歌接管</label>
+          <p>仅对所选音箱生效。开启后，服务端会定期读取最新对话，识别音乐指令并接管播放。请先征得家庭成员同意。</p>
+          <div class="hub-tools"><label for="speaker-priority">曲库顺序</label><select id="speaker-priority"><option value="local">个人曲库优先</option><option value="network">网络曲库优先</option></select><button id="speaker-takeover-save" type="submit">保存设置</button></div>
+          <small id="speaker-takeover-status" role="status"></small>
         </form>
       </div>
     </div>
@@ -510,9 +518,9 @@
     </details>
     </div>
   </dialog>
-  <script src="/app.js?v=studio-26"></script>
-  <script src="/home-search.js?v=4"></script>
-  <script src="/speaker-log.js?v=2"></script>
+  <script src="/app.js?v=studio-27"></script>
+  <script src="/home-search.js?v=5"></script>
+  <script src="/speaker-log.js?v=3"></script>
   <script src="/track-info.js?v=8"></script>
   <script src="/now-playing.js?v=6"></script>
 </body>

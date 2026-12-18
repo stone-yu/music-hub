@@ -108,8 +108,8 @@ test('conversation pages keep non-music interactions, multiple replies and no ra
     d = { id: 'speaker', hardware: 'LX05', name: '客厅', presence: 'online' }
   assert.deepEqual(await client.conversations(s, d, 210), {
     rows: [
-      { time: 200, query: '天气', replies: ['晴', '[音频回复]'] },
-      { time: 190, query: '打开灯', replies: [] },
+      { time: 200, query: '天气', replies: ['晴', '[音频回复]'], audio: true },
+      { time: 190, query: '打开灯', replies: [], audio: false },
     ],
     next: 189,
   })
@@ -158,7 +158,6 @@ test('both libraries → authenticated speaker commands → expiring GET/HEAD/Ra
   const { createSession } = await import('../src/core/auth/index.js')
   const { xiaoaiRoutes } = await import('../src/routes/xiaoai.js')
   const app = Fastify()
-  let imports = 0
   t.after(() => app.close())
   registerAuthGuard(app)
   let clock = Date.now()
@@ -182,13 +181,9 @@ test('both libraries → authenticated speaker commands → expiring GET/HEAD/Ra
         instructions.push(speaker.id + ':' + text)
       },
       conversations: async (_s, _d, before = clock) => ({
-        rows: [{ time: before - 2, query: '明天天气', replies: ['晴'] }],
+        rows: [{ time: before - 2, query: '明天天气', replies: ['晴'], audio: false }],
         next: before - 3,
       }),
-      voice: async () => {
-        imports++
-        return [{ title: '夜曲', time: clock }]
-      },
       command: async (_s, _d, cmd) => {
         commands.push(cmd)
         if (cmd.method === 'player_get_play_status')
@@ -274,11 +269,8 @@ test('both libraries → authenticated speaker commands → expiring GET/HEAD/Ra
   const detail = await get('/history/' + list.rows[0].id)
   assert.match(JSON.stringify(detail), /首页搜索.*网络搜索.*临时链接.*小米云接受.*GET.*设备反馈.*18%/)
   assert.doesNotMatch(JSON.stringify(detail), /secret|private|speaker-media|https?:/)
-  assert.equal((await post('/voice/import', { device: 'home' })).statusCode, 400)
-  assert.equal(imports, 0)
-  for (const added of [1, 0])
-    assert.equal((await post('/voice/import', { device: 'home', confirm: true })).json().added, added)
-  assert.equal((await get('/history?kind=voice')).total, 1)
+  assert.equal((await post('/voice/import', { device: 'home' })).statusCode, 410)
+  assert.equal((await get('/history?kind=voice')).total, 0)
   clock += 3600001
   assert.equal((await app.inject(pushed[1])).statusCode, 404)
   assert.equal((await command({ action: 'push', ref })).statusCode, 410)
@@ -291,26 +283,87 @@ test('both libraries → authenticated speaker commands → expiring GET/HEAD/Ra
   assert.equal((await get('/history')).total, 0)
 })
 
-test('optional import discards unrelated conversation, replies and full commands', async () => {
-  const client = new Mina(async () =>
-    Response.json({
-      code: 0,
-      data: JSON.stringify({
-        records: [
-          { query: '明天天气', time: 1 },
-          { query: '播放新闻', time: 2 },
-          { query: '小爱同学，播放晴天', time: 3, answers: [{ tts: { text: 'private' } }] },
-        ],
-      }),
+test('opt-in voice takeover correlates only the triggering dialogue and waits for a successful GET', async (t) => {
+  const { xiaoaiRoutes } = await import('../src/routes/xiaoai.js')
+  const { createSession } = await import('../src/core/auth/index.js')
+  const app = Fastify()
+  t.after(() => app.close())
+  const api = '/api/v1/xiaoai'
+  const headers = { cookie: `ro_sess=${createSession()}`, 'x-musichub-speaker': '1' }
+  const post = (path: string, payload: object) => app.inject({ method: 'POST', url: api + path, headers, payload })
+  const get = async (path: string) => (await app.inject({ url: api + path, headers })).json()
+  const old = { time: Date.now() - 5000, query: '播放晴天', replies: ['小爱播放'], audio: true }
+  const rows = [old]
+  let polls = 0
+  const pushed: string[] = []
+  const waitFor = async (fn: () => boolean) => {
+    const end = Date.now() + 4000
+    while (!fn() && Date.now() < end) await new Promise((r) => setTimeout(r, 10))
+    assert.ok(fn(), `polls=${polls},pushes=${pushed.length}`)
+  }
+  await app.register(xiaoaiRoutes, {
+    dir: join(dir, 'takeover'),
+    intervalMs: 25,
+    mina: {
+      start: async () => ({ did: 'test', image: 'mock', pollUrl: 'redacted', expires: Date.now() + 5000 }),
+      poll: async () => ({ uid: 'optin', did: 'd', token: 'mock' }),
+      devices: async () => ['room', 'other'].map((id) => ({ id, name: id, hardware: 'LX01', presence: 'online' })),
+      conversations: async () => {
+        polls++
+        return { rows: [...rows], next: null }
+      },
+      command: async (_s, device, cmd) => {
+        assert.equal(device, 'room')
+        pushed.push(new URL(String(cmd.message.url)).pathname)
+        return { ok: true }
+      },
+    },
+    search: async (keyword) => ({
+      keyword,
+      page: 1,
+      results: [
+        { platform: 'kw', ok: true, total: 1, list: [{ name: '晴天', singer: '周杰伦', songmid: '123' } as any] },
+      ],
     }),
-  )
-  assert.deepEqual(
-    await client.voice(
-      { uid: '1', token: 'test', did: 'dummy' },
-      { id: 'x', hardware: 'LX05', presence: 'online', name: '客厅' },
-    ),
-    [{ time: 3, title: '晴天' }],
-  )
+    resolve: async () => ({ valid: () => true, online: true, url: 'https://example.com/test', suffix: 'mp3' }),
+    read: async () => new Response('abc'),
+  })
+  const qr = (await post('/qr', {})).json()
+  await post('/poll', { id: qr.id })
+  const devices = await get('/devices')
+  assert.equal(devices.devices[0].takeover.enabled, false)
+  const enable = { device: 'room', enabled: true, priority: 'network' }
+  assert.equal((await post('/takeover', enable)).statusCode, 409)
+  await post('/address', { base: 'http://nas:23330' })
+  assert.equal(polls, 0)
+  assert.equal((await post('/takeover', enable)).statusCode, 200)
+  await waitFor(() => polls >= 2)
+  assert.equal(pushed.length, 0)
+  rows.unshift({ ...old, time: Date.now(), audio: false })
+  await waitFor(() => pushed.length === 1)
+  const view = async (device = 'room') => (await post('/conversations', { device })).json().rows
+  const [waiting, native] = await view()
+  assert.equal(waiting.origin, 'unknown')
+  assert.ok(waiting.trace)
+  assert.equal(native.origin, 'xiaomi')
+  assert.equal(native.trace, undefined)
+  await app.inject({ method: 'HEAD', url: pushed[0] })
+  assert.equal((await view())[0].origin, 'unknown')
+  await app.inject(pushed[0])
+  const [linked] = await view()
+  assert.equal(linked.origin, 'hub')
+  assert.equal((await view('other'))[0].trace, undefined)
+  const playback = await get('/history/' + linked.trace)
+  assert.equal(playback.kind, 'takeover')
+  assert.equal(playback.title, '晴天')
+  assert.doesNotMatch(JSON.stringify(playback), /小爱播放|播放晴天/)
+  assert.equal((await get('/history')).total, 1)
+  await post('/takeover', { ...enable, enabled: false })
+  assert.equal((await get('/devices')).devices[0].takeover.enabled, false)
+  assert.equal((await app.inject(pushed[0])).body, 'abc')
+  await post('/history/clear', {})
+  assert.equal((await view())[0].trace, undefined)
+  await post('/unlink', {})
 })
 
 test('trace history survives reopening, isolates accounts, and expires after 90 days', async () => {
@@ -318,6 +371,10 @@ test('trace history survives reopening, isolates accounts, and expires after 90 
   let clock = Date.now()
   const speaker = { id: 's', name: '书房', hardware: 'LX05', presence: 'online' }
   const original = speakerHistory(() => clock)
+  const { initDb } = await import('../src/core/db/index.js')
+  const legacy = original.begin('alice', speaker, '小米语音', '旧版导入', '')
+  initDb().prepare("UPDATE speaker_history SET kind='voice' WHERE id=?").run(legacy)
+  assert.equal(original.list('alice', {}).total, 0)
   const id = original.begin('alice', speaker, 'Navidrome', '晴天', '周杰伦')
   original.record(id, '取链失败 · https://example.com/private?token=secret', '推送失败', true)
   const reopened = speakerHistory(() => clock)

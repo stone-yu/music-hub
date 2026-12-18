@@ -171,6 +171,11 @@
   const check = panel.querySelector('[data-op="status"]'),
     recheck = $('#speaker-bar-refresh')
   const textHint = '小爱会执行这条指令，不是朗读文字。'
+  const recent = $('#speaker-recent'), answers = $('#speaker-answers'), reload = $('#speaker-recent-refresh')
+  const takeover = $('#speaker-takeover'), enabled = $('#speaker-takeover-enabled'), priority = $('#speaker-priority')
+  const save = $('#speaker-takeover-save'), takeoverStatus = $('#speaker-takeover-status')
+  const saving = new Set()
+  let conversationRequest
   let devices = [],
     refreshTimer,
     statusRequest,
@@ -198,6 +203,7 @@
     image.hidden = true
     settings.open = !linked || !savedBase
     if (!linked) {
+      clearConversation()
       stopStatus()
       devices = []
       bar.hidden = true
@@ -214,6 +220,7 @@
     check.disabled = recheck.disabled = false
   }
   async function refresh() {
+    clearConversation()
     stopStatus()
     const curr = selection
     bar.hidden = true
@@ -242,8 +249,10 @@
   }
   function choose() {
     stopStatus()
+    clearConversation()
     const chosen = devices.find((d) => d.id === device.value)
     if (!chosen) return
+    showTakeover(chosen)
     errors = 0
     busy = false
     try {
@@ -258,6 +267,73 @@
     bar.hidden = false
     renderStatus(null, '查询中…')
     queryStatus(true)
+  }
+  function clearConversation() {
+    conversationRequest?.abort()
+    recent.open = false
+    answers.replaceChildren()
+    reload.disabled = false
+  }
+  async function loadConversation() {
+    if (!recent.open || !device.value) return
+    conversationRequest?.abort()
+    const req = (conversationRequest = new AbortController())
+    reload.disabled = true
+    answers.textContent = '正在读取最近问答…'
+    try {
+      const { rows } = await post('/conversations', { device: device.value }, req.signal)
+      if (req.signal.aborted || !recent.open) return
+      answers.replaceChildren()
+      if (!rows.length) answers.textContent = '暂无可读取的对话。'
+      for (const row of rows.slice(0, 5)) {
+        const item = el('article', '')
+        item.append(el('small', row.time ? new Date(row.time).toLocaleString() : '时间未知'))
+        item.append(el('p', `你：${row.query || '未返回识别文字'}`))
+        item.append(el('p', `小爱：${row.replies.join('\n') || '未返回文字回复'}`))
+        answers.append(item)
+      }
+    } catch (e) {
+      if (!req.signal.aborted) answers.textContent = e.message
+    } finally {
+      if (!req.signal.aborted) reload.disabled = false
+    }
+  }
+  recent.ontoggle = () => recent.open ? loadConversation() : clearConversation()
+  reload.onclick = loadConversation
+  function showTakeover(chosen) {
+    const config = chosen.takeover
+    enabled.checked = config?.enabled === true
+    priority.value = config?.priority === 'network' ? 'network' : 'local'
+    const waiting = saving.has(chosen.id)
+    enabled.disabled = priority.disabled = save.disabled = waiting
+    takeoverStatus.removeAttribute('data-error')
+    takeoverStatus.textContent = waiting ? '正在保存…' : config?.status || (enabled.checked ? '已开启' : '未开启')
+  }
+  takeover.onsubmit = async (event) => {
+    event.preventDefault()
+    const chosen = devices.find(d => d.id === device.value)
+    if (!chosen || saving.has(chosen.id)) return
+    const payload = { device:chosen.id, enabled:enabled.checked, priority:priority.value }
+    saving.add(chosen.id)
+    enabled.disabled = priority.disabled = save.disabled = true
+    takeoverStatus.removeAttribute('data-error')
+    takeoverStatus.textContent = '正在保存…'
+    let failure
+    try {
+      chosen.takeover = await post('/takeover', payload)
+    } catch (e) {
+      failure = e.message || '请稍后重试'
+    } finally {
+      saving.delete(chosen.id)
+      const current = devices.find(d => d.id === device.value)
+      if (current?.id === chosen.id) {
+        showTakeover(current)
+        if (failure) {
+          takeoverStatus.setAttribute('data-error', '')
+          takeoverStatus.textContent = `保存失败：${failure}。已恢复原设置。`
+        }
+      }
+    }
   }
   function formatTime(ms) {
     if (!Number.isFinite(ms) || ms < 0) return '--:--'
@@ -283,6 +359,7 @@
     progress.max = data?.duration > 0 ? data.duration : 1
     progress.value = data?.duration > 0 ? Math.max(0, data.position || 0) : 0
     const volumeText = hasVolume ? `${data.volume}%` : '—'
+    $('#speaker-bar-open').title = `${$('#speaker-bar-device').textContent} · ${state}\n${track}\n${time} · 音量 ${volumeText}\n打开小爱遥控器`
     $('#speaker-bar-volume').textContent = `音量 ${volumeText}`
     if (!volume.matches(':active')) {
       level.textContent = volumeText
@@ -311,6 +388,14 @@
         ? ['已停止', '播放中', '已暂停', '空闲'][data.status] || `设备状态 ${data.status}`
         : ''
       if (!state) throw new Error('设备未返回有效的播放状态')
+      const chosen = devices.find((d) => d.id === device.value)
+      if (chosen && data.takeover && !saving.has(chosen.id) && !takeoverStatus.hasAttribute('data-error')) {
+        const previous = chosen.takeover
+        const dirty = enabled.checked !== !!previous?.enabled || priority.value !== (previous?.priority || 'local')
+        chosen.takeover = data.takeover
+        if (!dirty) showTakeover(chosen)
+        else takeoverStatus.textContent = `${data.takeover.status} · 有未保存的设置`
+      }
       const fetched =
         data.fetched === true
           ? ' · 已收到音箱取流请求'
@@ -366,29 +451,37 @@
       if (!signal.aborted) note(e.message)
     }
   }
-  function openSpeaker(song) {
+  function openSpeaker(song, remote = false) {
+    leaveSpeaker()
     lifetime = new AbortController()
     pending = song
     $('#speaker-pending').hidden = !song
     $('#speaker-pending strong').textContent = song?.label || ''
-    if (song) {
+    takeover.hidden = !!song || remote
+    $('#speaker-mode-row').hidden = settings.hidden = remote
+    if (song || remote) {
+      $('#speaker-heading').textContent = remote ? '小爱遥控器' : '推送到小爱音箱'
       dialog.append(panel)
       dialog.showModal()
+      dialog.scrollTop = 0
     } else $('#speaker-page').append(panel)
     if (!initialized) {
       note('正在读取配置…')
       run(initialize)
     } else if (!paired) showLink(false)
-    else if (device.value && (errors || $('#speaker-state').textContent === '查询中…')) queryStatus(true)
+    else if (device.value && (remote || errors || $('#speaker-state').textContent === '查询中…')) queryStatus(true)
   }
   $('#speaker-close').onclick = () => dialog.close()
   function leaveSpeaker() {
+    clearConversation()
     lifetime?.abort()
     image.hidden = true
     pair.disabled = false
   }
   dialog.onclose = () => {
-    if (dialog.contains(panel)) leaveSpeaker()
+    if (!dialog.contains(panel) || dialog.open) return
+    leaveSpeaker()
+    if ($('#view-xiaoai').classList.contains('active')) openSpeaker(null)
   }
   window.syncSpeakerPage = (active) => {
     if (dialog.open) dialog.close()
@@ -397,7 +490,7 @@
   }
   if ($('#view-xiaoai').classList.contains('active')) openSpeaker(null)
   else initialize().catch(() => {}) // Optional: never show a login or connection error on unrelated pages.
-  $('#speaker-bar-open').onclick = () => openSection('xiaoai', 0)
+  $('#speaker-bar-open').onclick = () => openSpeaker(null, true)
   recheck.onclick = () => queryStatus(true)
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) clearTimeout(refreshTimer)

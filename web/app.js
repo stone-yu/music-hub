@@ -217,7 +217,7 @@ const navigation = {
   search: [['热歌','search','3778678','hot'],['飙升','search','19723756','trending'],['原创','search','2884035','original'],['歌单','playlists','','playlists']],
   tasks: [['全部','tasks','all'],['处理','tasks','active'],['失败','tasks','failed'],['完成','tasks','done']],
   sources: [['音源管理','sources','','manage']],
-  xiaoai: [['设备与播放','xiaoai','','devices'],['使用记录','speaker-log','history'],['歌曲流转','speaker-log','traces']],
+  xiaoai: [['设备与播放','xiaoai','','devices'],['对话记录','speaker-log','history'],['播放记录','speaker-log','traces']],
   api: [['API 列表','api-list','','endpoints'],['APPKEY','api-key','','appkey'],['调用记录','api-calls','','calls'],['客户端接入','api-guide','','guide']],
   settings: [['曲库','settings','library'],['下载','settings','download'],['刮削','settings','scrape'],['通用','settings','general']],
 }
@@ -236,7 +236,7 @@ function recordMenuRoute(hash) {
 }
 function restoreMenuRoute() {
   if (renderedHash === location.hash) return
-  const restore = menuRoutes.get(location.hash)
+  const restore = menuRoutes.get(location.hash) || (/^#\/xiaoai\/traces\/[\w-]{1,128}$/.test(location.hash) && menuRoutes.get('#/xiaoai/traces'))
   if (!restore && location.hash) history.replaceState(null, '', location.pathname + location.search)
   renderedHash = location.hash
   if (restore) restore()
@@ -244,6 +244,7 @@ function restoreMenuRoute() {
 }
 function openExtraView(view, record = true) {
   if (!Object.hasOwn(extraViews, view)) return
+  window.speakerLog?.('')
   clearApiKeyPanel()
   libraryGroup = null
   currentSection = extraViews[view]
@@ -317,7 +318,9 @@ function drawRail(section, index) {
 function openSection(section, index = lastChild[section], record = true) {
   if (!Object.hasOwn(navigation, section) || !navigation[section][index]) return
   if (record) recordMenuRoute(sectionHash(section, index))
-  currentSection = section; lastChild[section] = index; libraryGroup = null
+  currentSection = section; libraryGroup = null
+  // Reopening the main speaker menu must not implicitly fetch private conversations.
+  lastChild[section] = section === 'xiaoai' && navigation[section][index][2] === 'history' ? 0 : index
   const [label, view, sub] = navigation[section][index]; currentSub = sub || ''
   if (view !== 'api-key') clearApiKeyPanel()
   drawRail(section,index); $$('.view').forEach(v => v.classList.toggle('active',v.id === 'view-'+view))

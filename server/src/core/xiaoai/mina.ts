@@ -74,7 +74,7 @@ export function playCommand(hardware: string, url: string, mode = 'auto'): Comma
 export class Mina {
   constructor(private request: typeof fetch = fetch) {}
 
-  private call(url: string, did: string, cookie = '', body?: URLSearchParams, timeout = 10000) {
+  private call(url: string, did: string, cookie = '', body?: URLSearchParams, timeout = 10000, signal?: AbortSignal) {
     const headers = new Headers({
       'User-Agent': `Android-7.1.1-1.0.0-ONEPLUS A3010-136-${did} APP/xiaomi.smarthome APPV/62830`,
     })
@@ -84,7 +84,7 @@ export class Mina {
       body,
       headers,
       redirect: 'manual',
-      signal: AbortSignal.timeout(timeout),
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout),
     })
   }
 
@@ -230,12 +230,12 @@ export class Mina {
     }
   }
 
-  async conversations(s: Session, speaker: Speaker, before = Date.now()) {
+  async conversations(s: Session, speaker: Speaker, before = Date.now(), signal?: AbortSignal) {
     type Answer = { type?: string; tts?: { text?: string }; text?: string }
     let records: { time: number; query: string; answers?: Answer[] }[]
     let more: boolean | undefined
     if (speaker.hardware.toUpperCase() === 'M01') {
-      const data = await this.ubus(s, speaker.id, { method: 'nlp_result_get', message: {} }, 'mibrain')
+      const data = await this.ubus(s, speaker.id, { method: 'nlp_result_get', message: {} }, 'mibrain', signal)
       const items = JSON.parse(data?.info || '{"result":[]}').result
       records = items.map((item: any) => {
         const n = typeof item.nlp === 'string' ? JSON.parse(item.nlp) : item.nlp
@@ -252,13 +252,16 @@ export class Mina {
         source: 'dialogu',
         hardware: speaker.hardware,
         timestamp: String(before),
-        limit: '20',
+        limit: signal ? '3' : '20',
       })
       const res = await decode(
         await this.call(
           `https://userprofile.mina.mi.com/device_profile/v2/conversation?${args}`,
           s.did,
           `userId=${s.uid}; serviceToken=${s.token}; deviceId=${speaker.id}`,
+          undefined,
+          10000,
+          signal,
         ),
       )
       if (res.code !== 0) throw new SpeakerError('读取语音记录失败，请确认授权')
@@ -276,6 +279,7 @@ export class Mina {
         return {
           time: Number.isSafeInteger(time) && time > 0 ? time : 0,
           query: typeof r.query === 'string' ? r.query : '',
+          audio: answers.some((a) => a?.type === 'AUDIO'),
           replies: answers
             .map(
               (a) => a?.tts?.text || a?.text || (a?.type === 'AUDIO' ? '[音频回复]' : a?.type ? `[${a.type}]` : ''),
@@ -289,25 +293,7 @@ export class Mina {
     return { rows: rows.filter((r) => r.time <= before), next }
   }
 
-  async voice(s: Session, speaker: Speaker) {
-    const { rows: records } = await this.conversations(s, speaker)
-    // The optional local import remains music-only; full conversations are display-only.
-    return records.slice(0, 20).flatMap(({ time, query }) => {
-      const title =
-        typeof query === 'string' &&
-        query
-          .trim()
-          .match(
-            /^(?:小爱同学[，, ]*)?(?:请|帮我|给我)?(?:播放|放一首|我想听|来一首|点歌|听一首)\s*(?:一首)?[《「]?([^》」？！?！\n]{1,80})[》」]?[。！!]?$/u,
-          )?.[1]
-          ?.trim()
-      if (!title || /视频|电影|电视|新闻|天气|故事|电台|小说|相声|闹钟|录音|电话|https?:|\d{7}/u.test(title))
-        return []
-      return [{ time: Number(time), title }]
-    })
-  }
-
-  private async ubus(s: Session, deviceId: string, cmd: Command, path = 'mediaplayer') {
+  private async ubus(s: Session, deviceId: string, cmd: Command, path = 'mediaplayer', signal?: AbortSignal) {
     const body = new URLSearchParams({
       deviceId,
       path,
@@ -316,7 +302,7 @@ export class Mina {
       requestId: 'app_ios_' + id().slice(0, 30),
     })
     const res = await decode(
-      await this.call(`${mina}/remote/ubus`, s.did, `userId=${s.uid}; serviceToken=${s.token}`, body, 6500),
+      await this.call(`${mina}/remote/ubus`, s.did, `userId=${s.uid}; serviceToken=${s.token}`, body, 6500, signal),
     )
     if (res.code !== 0) throw new SpeakerError('指令未送达，请检查音箱是否在线或重新扫码')
     const data = typeof res.data === 'string' ? JSON.parse(res.data) : res.data

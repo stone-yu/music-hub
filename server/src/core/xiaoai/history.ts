@@ -11,6 +11,10 @@ const clean = (s: string) =>
 type Item = { at: number; label: string; bad: boolean }
 type EventList = { events: string; result: string }
 export type Filter = { device?: string; q?: string; from?: string; to?: string; page?: string; kind?: string }
+type Utterance = { time: number; query: string }
+// Never infer a link from a similar title or a nearby timestamp alone.
+const dialogueId = (uid: string, device: string, row: Utterance) =>
+  digest('dialogue-v1', uid, device, row.time, row.query.trim())
 
 export function speakerHistory(now: () => number) {
   const db = initDb()
@@ -19,6 +23,13 @@ export function speakerHistory(now: () => number) {
     started INTEGER NOT NULL, kind TEXT NOT NULL, source TEXT NOT NULL, title TEXT NOT NULL, artist TEXT NOT NULL,
     result TEXT NOT NULL, events TEXT NOT NULL, position INTEGER, duration INTEGER);
     CREATE INDEX IF NOT EXISTS speaker_recent ON speaker_history(owner, started DESC)`)
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('speaker_history') WHERE name='fetched'").get())
+    db.exec('ALTER TABLE speaker_history ADD COLUMN fetched INTEGER NOT NULL DEFAULT 0')
+  const receipt = db.prepare('UPDATE speaker_history SET fetched=1 WHERE id=?')
+  const linked = db.prepare(
+    "SELECT id AS trace,result,fetched FROM speaker_history WHERE id=? AND owner=? AND kind='takeover'",
+  )
+  const match = db.prepare('UPDATE speaker_history SET source=?,title=?,artist=? WHERE id=?')
   const write = db.prepare(`INSERT OR IGNORE INTO speaker_history
     (id,owner,device,speaker,started,kind,source,title,artist,result,events) VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
   const read = db.prepare('SELECT events,result FROM speaker_history WHERE id=?')
@@ -29,51 +40,45 @@ export function speakerHistory(now: () => number) {
     db.prepare('DELETE FROM speaker_history WHERE started < ?').run(now() - 90 * day)
   }
   prune()
-  function begin(uid: string, speaker: Speaker, source: string, title: string, artist: string, searchAt?: number) {
-    const id = randomUUID(),
+  function begin(
+    uid: string,
+    speaker: Speaker,
+    source: string,
+    title: string,
+    artist: string,
+    searchAt?: number,
+    trigger?: Utterance | 'auto',
+  ) {
+    const id = trigger && trigger !== 'auto' ? dialogueId(uid, speaker.id, trigger) : randomUUID(),
       at = now(),
       steps: Item[] = []
     if (typeof searchAt === 'number' && Number.isSafeInteger(searchAt) && searchAt <= at && searchAt > at - 1800000)
       steps.push({ at: searchAt, label: '首页搜索（浏览器时间）', bad: false })
-    steps.push({ at, label: '网页提交推送', bad: false })
-    write.run(
+    steps.push({
+      at,
+      label: trigger === 'auto' ? '队列自动续播' : trigger ? '识别到语音点歌或切歌指令' : '网页提交推送',
+      bad: false,
+    })
+    const added = write.run(
       id,
       digest(uid),
       digest(uid, speaker.id),
       clean(speaker.name),
       at,
-      'web',
+      trigger ? 'takeover' : 'web',
       source,
       clean(title) || '未知歌曲',
       clean(artist),
       '准备中',
       JSON.stringify(steps),
     )
+    if (!added.changes) throw new Error('重复的点歌请求')
     return id
   }
-  function voice(uid: string, speaker: Speaker, records: { time: number; title: string }[]) {
-    let added = 0
-    for (const { time, title } of records) {
-      if (!Number.isSafeInteger(time) || time < now() - 90 * day || time > now() + 60000) continue
-      const id = digest(uid, speaker.id, time, title)
-      added += write.run(
-        id,
-        digest(uid),
-        digest(uid, speaker.id),
-        clean(speaker.name),
-        time,
-        'voice',
-        '小米语音',
-        clean(title),
-        '',
-        '点歌请求',
-        JSON.stringify([
-          { at: time, label: '音箱识别点歌请求', bad: false },
-          { at: now(), label: '手动导入 · 无 MusicHub 推流证据', bad: false },
-        ]),
-      ).changes
-    }
-    return added
+  function association(uid: string, device: string, row: Utterance) {
+    return linked.get(dialogueId(uid, device, row), digest(uid)) as
+      | { trace: string; result: string; fetched: number }
+      | undefined
   }
   function record(id: string, label: string, result?: string, bad = false, position?: number, duration?: number) {
     const row = read.get(id) as EventList | undefined
@@ -94,7 +99,7 @@ export function speakerHistory(now: () => number) {
       Number(f.from) || 0,
       Number(f.to) || 8640000000000000,
     ]
-    const where = `WHERE owner=?1 AND (?2='' OR device=?2) AND (?3='' OR kind=?3)
+    const where = `WHERE owner=?1 AND kind IN ('web','takeover') AND (?2='' OR device=?2) AND (?3='' OR kind=?3)
       AND (instr(lower(title||' '||artist),lower(?4))>0 OR id=?4) AND started>=?5 AND started<?6`
     const args = Object.fromEntries(params.map((v, i) => [i + 1, v]))
     const total = db.prepare(`SELECT count(*) FROM speaker_history ${where}`).pluck().get(args) as number
@@ -106,7 +111,7 @@ export function speakerHistory(now: () => number) {
       .all(args)
     const devices = db
       .prepare(
-        'SELECT device, speaker, max(started) AS latest FROM speaker_history WHERE owner=? GROUP BY device ORDER BY latest DESC',
+        "SELECT device, speaker, max(started) AS latest FROM speaker_history WHERE owner=? AND kind IN ('web','takeover') GROUP BY device ORDER BY latest DESC",
       )
       .all(owner)
     return { rows, devices, total, page }
@@ -114,14 +119,17 @@ export function speakerHistory(now: () => number) {
   function detail(uid: string, id: string) {
     const item = db
       .prepare(
-        'SELECT id,speaker,started,kind,source,title,artist,result,position,duration,events FROM speaker_history WHERE owner=? AND id=?',
+        "SELECT id,speaker,started,kind,source,title,artist,result,position,duration,events FROM speaker_history WHERE owner=? AND id=? AND kind IN ('web','takeover')",
       )
       .get(digest(uid), id) as EventList | undefined
     if (item) return { ...item, events: JSON.parse(item.events) }
   }
   return {
     begin,
-    voice,
+    association,
+    fetched: (id: string) => receipt.run(id),
+    matched: (id: string, source: string, title: string, artist: string) =>
+      match.run(clean(source), clean(title), clean(artist), id),
     record,
     list,
     detail,
