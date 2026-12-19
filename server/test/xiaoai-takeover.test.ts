@@ -8,7 +8,7 @@ import type { Track } from '../src/core/xiaoai/media.js'
 import type { TakeoverOptions } from '../src/core/xiaoai/takeover.js'
 
 process.env.CONFIG_DIR = process.env.DATA_DIR = mkdtempSync(join(tmpdir(), 'hub-takeover-'))
-const { Takeover, isMusic } = await import('../src/core/xiaoai/takeover.js')
+const { Takeover, isMusic, networkFallback } = await import('../src/core/xiaoai/takeover.js')
 const songs = () => [
   { id: 'movie', title: '晴天', artist: '周杰伦', suffix: 'mp4' },
   { id: 'cover', title: '晴天', artist: '其他' },
@@ -109,6 +109,49 @@ test('exact artist and title win, video and wrong singer excluded, local hits av
   assert.equal(await engine.command('a', '播放林俊杰的晴天'), false)
   assert.equal(queries, 1)
   assert.equal(await engine.advance('a'), false)
+})
+
+test('defer local variants until exact network tracks fail, but honor explicit versions', async (t) => {
+  const events: string[] = []
+  const { engine, played } = setup(t, {
+    songs: () => [songs()[1], songs()[2], { id: 'alt', artist: '周杰伦', title: '晴天 - 伴奏版' }],
+    step: (_, label) => events.push(label),
+  })
+  assert.ok(await engine.command('a', '播放周杰伦的晴天'))
+  assert.deepEqual(played, ['kw'])
+  assert.match(events[0], /个人曲库.*其他版本/)
+  assert.match(events[1], /网络曲库.*匹配/)
+  assert.ok(await engine.command('a', '播放周杰伦唱的晴天 Live'))
+  assert.ok(await engine.command('a', '播放周杰伦的晴天伴奏版'))
+  assert.deepEqual(played, ['kw', 'live', 'alt'])
+  assert.equal(engine.state('a').queueSize, 1)
+})
+
+test('failed search is reported without provider secrets; local cover remains a last resort', async (t) => {
+  const failures: string[] = []
+  const { engine, played } = setup(t, {
+    songs: () => [{ id: 'cover', artist: '其他', title: '晴天（翻唱）' }],
+    search: async () => { throw Error('provider secret') },
+    step: (_, label, bad) => { if (bad) failures.push(label) },
+  })
+  assert.ok(await engine.command('a', '播放晴天'))
+  assert.deepEqual(played, ['cover'])
+  assert.deepEqual(failures, ['网络曲库搜索失败'])
+})
+
+test('network retry only accepts matching single songs, not other singers, transport or queue intents', async () => {
+  const signal = new AbortController().signal
+  const queries: string[] = []
+  const lookup = async (term: string) => { queries.push(term); return search(term) }
+  for (const query of ['播放周杰伦的歌', '随机播放', '下一首', '停止播放'])
+    assert.deepEqual(await networkFallback(query, lookup, signal), [])
+  assert.deepEqual(queries, [])
+  assert.deepEqual(await networkFallback('播放林俊杰唱的晴天', lookup, signal), [])
+  assert.deepEqual(await networkFallback('播放周杰伦的晴天 Live', lookup, signal), [])
+  assert.deepEqual((await networkFallback('播放周杰伦的《晴天》', lookup, signal)).map(key), ['kw', 'wy'])
+  assert.equal(queries.at(-1), '周杰伦 晴天')
+  await assert.rejects(networkFallback('播放晴天', lookup, AbortSignal.abort()))
+  assert.equal(queries.length, 3)
 })
 
 test('resolution failures try the next source; ambiguous device failures never replay', async (t) => {

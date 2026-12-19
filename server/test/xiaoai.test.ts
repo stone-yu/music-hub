@@ -283,7 +283,13 @@ test('both libraries → authenticated speaker commands → expiring GET/HEAD/Ra
   assert.equal((await get('/history')).total, 0)
 })
 
-test('opt-in voice takeover correlates only the triggering dialogue and waits for a successful GET', async (t) => {
+for (const fallback of [false, true]) test(`voice takeover waits for GET and tracks the serving platform (broken local: ${fallback})`, async (t) => {
+  const { library } = await import('../src/core/library/cache.js')
+  const song = { id: 'missing-file', title: '晴天', artist: '周杰伦', suffix: 'mp3' }
+  t.mock.method(library, 'getSongs', () => [song])
+  t.mock.method(library, 'peekSong', () => song)
+  let searches = 0
+  let localReads = 0
   const { xiaoaiRoutes } = await import('../src/routes/xiaoai.js')
   const { createSession } = await import('../src/core/auth/index.js')
   const app = Fastify()
@@ -302,7 +308,7 @@ test('opt-in voice takeover correlates only the triggering dialogue and waits fo
     assert.ok(fn(), `polls=${polls},pushes=${pushed.length}`)
   }
   await app.register(xiaoaiRoutes, {
-    dir: join(dir, 'takeover'),
+    dir: join(dir, `takeover-${fallback}`),
     intervalMs: 25,
     mina: {
       start: async () => ({ did: 'test', image: 'mock', pollUrl: 'redacted', expires: Date.now() + 5000 }),
@@ -320,19 +326,19 @@ test('opt-in voice takeover correlates only the triggering dialogue and waits fo
     },
     search: async (keyword) => ({
       keyword,
-      page: 1,
+      page: ++searches,
       results: [
         { platform: 'kw', ok: true, total: 1, list: [{ name: '晴天', singer: '周杰伦', songmid: '123' } as any] },
       ],
     }),
-    resolve: async () => ({ valid: () => true, online: true, url: 'https://example.com/test', suffix: 'mp3' }),
-    read: async () => new Response('abc'),
+    resolve: async (track) => ({ valid: () => true, online: track.kind === 'net', url: 'https://example.com/test', suffix: 'mp3' }),
+    read: async (media) => new Response(media.online ? 'abc' : ++localReads === 1 ? 'probe' : ''),
   })
   const qr = (await post('/qr', {})).json()
   await post('/poll', { id: qr.id })
   const devices = await get('/devices')
   assert.equal(devices.devices[0].takeover.enabled, false)
-  const enable = { device: 'room', enabled: true, priority: 'network' }
+  const enable = { device: 'room', enabled: true, priority: fallback ? 'local' : 'network' }
   assert.equal((await post('/takeover', enable)).statusCode, 409)
   await post('/address', { base: 'http://nas:23330' })
   assert.equal(polls, 0)
@@ -347,14 +353,23 @@ test('opt-in voice takeover correlates only the triggering dialogue and waits fo
   assert.ok(waiting.trace)
   assert.equal(native.origin, 'xiaomi')
   assert.equal(native.trace, undefined)
+  assert.equal(searches, fallback ? 0 : 1)
   await app.inject({ method: 'HEAD', url: pushed[0] })
+  assert.equal((await get('/history/' + waiting.trace)).source, '待确认')
+  assert.equal(searches, fallback ? 0 : 1)
   assert.equal((await view())[0].origin, 'unknown')
-  await app.inject(pushed[0])
+  const streams = await Promise.all([app.inject(pushed[0]), app.inject(pushed[0])])
+  assert.deepEqual(streams.map((r) => r.body), ['abc', 'abc'])
   const [linked] = await view()
   assert.equal(linked.origin, 'hub')
   assert.equal((await view('other'))[0].trace, undefined)
   const playback = await get('/history/' + linked.trace)
   assert.equal(playback.kind, 'takeover')
+  assert.equal(playback.source, 'kw')
+  assert.equal(playback.fetched, true)
+  assert.equal(searches, 1)
+  assert.equal(pushed.length, 1)
+  if (fallback) assert.match(JSON.stringify(playback.events), /Navidrome 取流失败/)
   assert.equal(playback.title, '晴天')
   assert.doesNotMatch(JSON.stringify(playback), /小爱播放|播放晴天/)
   assert.equal((await get('/history')).total, 1)

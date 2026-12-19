@@ -16,6 +16,7 @@ export interface TakeoverOptions {
   // false = no playable link; throw = potentially delivered, never retry that command.
   play: (device: string, track: Track, ctx: TakeoverContext) => Promise<boolean>
   started?: (device: string, ctx: TakeoverContext) => void
+  step?: (ctx: TakeoverContext, label: string, bad?: boolean) => void
   miss?: (device: string, ctx: TakeoverContext) => void
   songs?: () => readonly Song[]
   search?: typeof searchService.searchAggregate
@@ -25,7 +26,7 @@ export interface TakeoverOptions {
   now?: () => number
 }
 
-type Request = { kind: 'song' | 'artist' | 'random'; keyword: string }
+type Request = { kind: 'song' | 'artist' | 'random'; keyword: string; artist?: string }
 type Intent = Request | 'stop' | 'prev' | 'next'
 const normalize = (s: string) =>
   s
@@ -64,6 +65,13 @@ function parse(query: string): Intent | undefined {
     return
   const keyword = raw.replace(/[《》「」“”]/gu, '').trim()
   if (!normalize(keyword)) return
+  // Only split explicit artist syntax. A bare 的 may belong to a title (我的歌声里).
+  const named = raw.match(/^(.{1,24}?)(?:唱的(?!歌$)|的(?=\s*[《「“]))\s*(.+)$/u)
+  if (named) {
+    const title = named[2].replace(/[《》「」“”]/gu, '').trim()
+    if (!normalize(title) || !normalize(named[1])) return
+    return { kind: 'song', artist: named[1].trim(), keyword: title }
+  }
   const singer = keyword.match(/^(.{1,24}?)(?:的歌|的歌曲|的音乐|唱的歌)$/u)
   if (singer) return { kind: 'artist', keyword: singer[1] }
   return { kind: 'song', keyword }
@@ -74,8 +82,9 @@ export function isMusic(query: string) {
 }
 
 // Each group is a single logical song. Alternative providers aren't queue entries.
-function candidates(request: Request, source: Source, songs: readonly Song[], online: Track[]): Track[][] {
+function candidates(request: Request, source: Source, songs: readonly Song[], online: Track[]) {
   const wanted = normalize(request.keyword)
+  const singer = request.artist && normalize(request.artist)
   const groups = new Map<string, Track[]>()
   const exact: Track[] = [],
     versions: Track[] = []
@@ -85,18 +94,21 @@ function candidates(request: Request, source: Source, songs: readonly Song[], on
       who = normalize(artist || '')
     const artists = [who, ...(artist || '').split(/[、,，&/]/).map(normalize)].filter(Boolean)
     if (request.kind === 'song') {
+      if (singer && !artists.includes(singer)) return
       const hit = (name: string) =>
         wanted === name ||
-        artists.some(
-          (a) =>
-            wanted === a + '的' + name || wanted === a + name || wanted === a + '唱的' + name || wanted === name + a,
-        )
+        (!singer && artists.some((a) => wanted === a + '的' + name || wanted === a + name || wanted === name + a))
       if (hit(song)) exact.push(track)
-      else if (
-        /[)）】\]]\s*$/u.test(title) &&
-        hit(normalize(title.replace(/\s*[(（【\[][^)）】\]]+[)）】\]]\s*$/u, '')))
-      )
-        versions.push(track)
+      else {
+        const base = title.replace(
+          /(?:[(（【\[][^)）】\]]+[)）】\]]|(?:现场|伴奏|翻唱|演唱会|纯音乐|(?<![a-z])(?:live|cover|remix|instrumental))(?:版)?)\s*$/iu,
+          '',
+        )
+        if (base !== title) {
+          const plain = normalize(base)
+          if (plain && hit(plain)) versions.push(track)
+        }
+      }
       return
     }
     if (request.kind === 'artist' && !artists.includes(wanted)) return
@@ -109,14 +121,34 @@ function candidates(request: Request, source: Source, songs: readonly Song[], on
     for (const s of songs)
       if (!/^(mp4|mov|mkv|webm|m4v|avi)$/i.test(s.suffix || '')) add(s.title, s.artist, { kind: 'nav', id: s.id })
   } else for (const track of online) if (track.kind === 'net') add(track.song.name, track.song.singer, track)
-  if (request.kind === 'song') return exact.length || versions.length ? [[...exact, ...versions].slice(0, 6)] : []
+  if (request.kind === 'song') return { queue: exact.length ? [exact.slice(0, 6)] : [], versions: versions.slice(0, 6) }
   const queue = [...groups.values()]
   if (request.kind === 'random')
     for (let i = queue.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1))
       ;[queue[i], queue[j]] = [queue[j], queue[i]]
     }
-  return queue.slice(0, 50)
+  return { queue: queue.slice(0, 50), versions: [] }
+}
+
+type Search = NonNullable<TakeoverOptions['search']>
+async function networkCandidates(request: Request, search: Search, signal: AbortSignal) {
+  signal.throwIfAborted()
+  const keyword = request.artist ? `${request.artist} ${request.keyword}` : request.keyword
+  const result = await until(search(keyword, 1, undefined, 20), AbortSignal.any([signal, AbortSignal.timeout(8000)]))
+  signal.throwIfAborted()
+  if (result.results.length && !result.results.some((r) => r.ok)) throw new Error('网络曲库搜索失败')
+  const online: Track[] = []
+  for (const { ok, platform, list } of result.results)
+    if (ok) for (const song of list) online.push({ kind: 'net', platform, song })
+  return candidates(request, 'net', [], online)
+}
+
+export async function networkFallback(query: string, search: Search, signal: AbortSignal): Promise<Track[]> {
+  const intent = parse(query)
+  if (!intent || typeof intent === 'string' || intent.kind !== 'song') return []
+  const { queue, versions } = await networkCandidates(intent, search, signal)
+  return [...(queue[0] ?? []), ...versions].slice(0, 6)
 }
 
 // Some provider adapters cannot abort network I/O. Always stop awaiting them on
@@ -285,26 +317,39 @@ export class Takeover {
         return succeeded
       }
       const order: Source[] = s.priority === 'nav' ? ['nav', 'net'] : ['net', 'nav']
+      const deferred: Track[][] = []
+      const report = (label: string, bad = false) => {
+        if (task.signal.aborted) return
+        try {
+          this.options.step?.(ctx, label, bad)
+        } catch {
+          /* tracing must not interrupt playback */
+        }
+      }
       for (const source of order) {
         task.signal.throwIfAborted()
-        const online: Track[] = []
-        let local: readonly Song[] = []
+        const label = source === 'nav' ? '个人曲库' : '网络曲库'
+        let matches: ReturnType<typeof candidates>
         try {
-          if (source === 'nav') local = (this.options.songs ?? library.getSongs)()
-          else {
-            const search = this.options.search ?? searchService.searchAggregate
-            const keyword = intent.keyword.replace(/^(.{1,12})唱的(.+)$/u, '$1 $2')
-            const result = await until(
-              search(keyword, 1, undefined, 20),
-              AbortSignal.any([task.signal, AbortSignal.timeout(8000)]),
-            )
-            for (const { ok, platform, list } of result.results)
-              if (ok) for (const song of list) online.push({ kind: 'net', platform, song })
-          }
+          matches = source === 'nav'
+            ? candidates(intent, source, (this.options.songs ?? library.getSongs)(), [])
+            : await networkCandidates(intent, this.options.search ?? searchService.searchAggregate, task.signal)
         } catch {
+          report(`${label}搜索失败`, true)
           continue
         }
-        if (await tryQueue(candidates(intent, source, local, online), 0)) {
+        const { queue, versions } = matches
+        if (versions.length) deferred.push(versions)
+        report(`${label}搜索 · ${queue.length ? '匹配成功' : versions.length ? '仅有其他版本，稍后尝试' : '未匹配'}`)
+        if (queue.length && await tryQueue(queue, 0)) {
+          succeeded = true
+          return true
+        }
+      }
+      // Versions are alternate streams of a single song, never additional queue entries.
+      for (const versions of deferred) {
+        report('尝试其他版本')
+        if (await tryQueue([versions], 0)) {
           succeeded = true
           return true
         }

@@ -12,7 +12,7 @@ import { readMedia, resolveMedia, type Track, type Media } from '../core/xiaoai/
 import { library } from '../core/library/cache.js'
 import { speakerHistory, type Filter } from '../core/xiaoai/history.js'
 import { supportsText } from '../core/xiaoai/miot.js'
-import { Takeover, isMusic, type TakeoverContext } from '../core/xiaoai/takeover.js'
+import { Takeover, isMusic, networkFallback, type TakeoverContext } from '../core/xiaoai/takeover.js'
 
 const key = () => randomBytes(24).toString('hex')
 const api = '/api/v1/xiaoai'
@@ -83,6 +83,9 @@ export async function xiaoaiRoutes(app: FastifyInstance, options: Options = {}) 
     },
   }
   type Ticket = {
+    source: string
+    fallback?: string
+    opening?: Promise<void>
     pushedTitle?: string
     media: Media
     device: string
@@ -208,8 +211,10 @@ export async function xiaoaiRoutes(app: FastifyInstance, options: Options = {}) 
     trace: string,
     media: Media,
     pushedTitle: string,
+    source: string,
     mode = 'auto',
     queue = false,
+    fallback?: string,
   ) {
     if (session !== state.session || !media.valid() || closed || !state.base)
       throw new SpeakerError('配置已变更，请重新推送')
@@ -219,6 +224,8 @@ export async function xiaoaiRoutes(app: FastifyInstance, options: Options = {}) 
     history.record(trace, '生成单曲临时链接 · 1 小时')
     history.record(trace, `请求小米云 · ${command.method}`)
     const next: Ticket = {
+      source,
+      fallback,
       media,
       device,
       until: now() + 3600000,
@@ -268,7 +275,6 @@ export async function xiaoaiRoutes(app: FastifyInstance, options: Options = {}) 
       )
       run = { trace, sent: false }
       runs.set(ctx.signal, run)
-      history.record(trace, enabled(device)?.priority === 'network' ? '优先搜索网络曲库' : '优先搜索 Navidrome')
       ctx.signal.addEventListener(
         'abort',
         () => {
@@ -291,6 +297,10 @@ export async function xiaoaiRoutes(app: FastifyInstance, options: Options = {}) 
     },
     started(device, ctx) {
       runFor(device, ctx)
+    },
+    step(ctx, label, bad) {
+      const run = runs.get(ctx.signal)
+      if (run && !ctx.signal.aborted) history.record(run.trace, label, undefined, bad)
     },
     miss(_device, ctx) {
       const run = runs.get(ctx.signal)
@@ -327,7 +337,9 @@ export async function xiaoaiRoutes(app: FastifyInstance, options: Options = {}) 
       active.add(device)
       try {
         history.matched(run.trace, source, title || '未知歌曲', artist || '')
-        await dispatch(session, speaker, run.trace, media, label, 'auto', true)
+        const fallback = local?.title && enabled(device)?.priority === 'local'
+          ? `播放${artist ? artist + '的' : ''}${local.title}` : undefined
+        await dispatch(session, speaker, run.trace, media, label, source, 'auto', true, fallback)
         return true
       } catch (err) {
         history.record(run.trace, err instanceof SpeakerError ? err.message : '小米云指令失败', '推送失败', true)
@@ -414,6 +426,93 @@ export async function xiaoaiRoutes(app: FastifyInstance, options: Options = {}) 
     }
   })
 
+  // Do not confirm a source on headers alone: an empty or broken first read
+  // can still be replaced before any bytes have reached the speaker.
+  async function openAudio(media: Media, init: RequestInit) {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 8000).unref()
+    try {
+      const signal = init.signal ? AbortSignal.any([init.signal, controller.signal]) : controller.signal
+      const response = await read(media, { ...init, signal })
+      if (response.status === 416) return response
+      if (!response.ok || !response.body) {
+        await response.body?.cancel()
+        throw new Error('音频响应不可用')
+      }
+      const reader = response.body.getReader()
+      let first = await reader.read()
+      while (!first.done && !first.value.length) first = await reader.read()
+      if (first.done) throw new Error('音频为空')
+      const body = new ReadableStream<Uint8Array>({
+        start(stream) { stream.enqueue(first.value) },
+        async pull(stream) {
+          const chunk = await reader.read()
+          if (chunk.done) stream.close()
+          else stream.enqueue(chunk.value)
+        },
+        cancel: (reason) => reader.cancel(reason),
+      })
+      return new Response(body, { status: response.status, headers: response.headers })
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  async function openTicket(token: string, ticket: Ticket, init: RequestInit, isGet: boolean) {
+    const live = () => tickets.get(token) === ticket && ticket.until > now() && !init.signal?.aborted
+    const log = (label: string, bad = false) => history.record(ticket.trace, label, undefined, bad)
+    while (ticket.opening) await ticket.opening
+    if (!live()) throw new Error('请求已取消')
+    const query = ticket.fallback
+    if (!query || ticket.fetched) return openAudio(ticket.media, init)
+    // Serialize the initial probes. Never splice different encodings into a
+    // ticket once a GET has started, or issue a second playback command.
+    let unlock!: () => void
+    ticket.opening = new Promise<void>((done) => { unlock = done })
+    try {
+      try {
+        const response = await openAudio(ticket.media, init)
+        if (isGet && response.ok) ticket.fallback = undefined
+        return response
+      } catch (err) {
+        if (!live() || !ticket.media.valid() || !enabled(ticket.device)) throw err
+      }
+      ticket.fallback = undefined
+      log('Navidrome 取流失败，转查网络曲库', true)
+      const signal = AbortSignal.any([init.signal ?? new AbortController().signal, AbortSignal.timeout(12000)])
+      const tracks = await networkFallback(query, search, signal).catch(() => {
+        log('网络曲库搜索失败或超时', true)
+        throw new Error('网络搜索失败')
+      })
+      if (!tracks.length) log('网络曲库未找到匹配歌曲', true)
+      for (const track of tracks.slice(0, 3)) {
+        if (!live() || signal.aborted || !enabled(ticket.device)) break
+        if (track.kind !== 'net') continue
+        log(`网络曲库匹配 · ${track.platform} · ${track.song.name} · ${track.song.singer}`)
+        try {
+          const media = await resolve(track, log)
+          if (!live() || signal.aborted || !media.valid()) break
+          const response = await openAudio(media, init)
+          if (response.status === 416) return response
+          if (!live() || !enabled(ticket.device)) {
+            await response.body?.cancel()
+            break
+          }
+          history.matched(ticket.trace, track.platform, track.song.name, track.song.singer || '')
+          ticket.media = media
+          ticket.source = track.platform
+          return response
+        } catch {
+          log(`${track.platform} 取流失败`, true)
+        }
+      }
+      throw new Error('无可用音频')
+    } finally {
+      ticket.opening = undefined
+      unlock()
+    }
+  }
+
   app.get<{ Params: { ticket: string } }>(
     '/speaker-media/:ticket.mp3',
     { logLevel: 'silent' },
@@ -424,8 +523,8 @@ export async function xiaoaiRoutes(app: FastifyInstance, options: Options = {}) 
       return proxyMediaStream(req, reply, ticket.media.url, ticket.media.suffix, async (_, init) => {
         const trace = ticket.trace
         history.record(trace, `收到 ${req.method}${req.headers.range ? ' 分段' : ''} 请求`)
-        const response = await read(ticket.media, init).catch(() => {
-          history.record(trace, '上游音频读取失败', '取流失败', true)
+        const response = await openTicket(req.params.ticket, ticket, init ?? {}, req.method === 'GET').catch(() => {
+          if (tickets.has(req.params.ticket) && !init?.signal?.aborted) history.record(trace, '上游音频读取失败', '取流失败', true)
           throw new Error('音频取流失败')
         })
         if (tickets.get(req.params.ticket) !== ticket) {
@@ -435,11 +534,11 @@ export async function xiaoaiRoutes(app: FastifyInstance, options: Options = {}) 
         if (req.method === 'GET' && response.ok && response.body) {
           if (!ticket.fetched)
             try {
-              history.fetched(trace)
+              history.fetched(trace, ticket.source)
             } catch {
               app.log.warn('音箱取流标记写入失败')
             }
-          history.record(trace, `开始转发音频 · HTTP ${response.status}`, ticket.fetched ? undefined : '已取流')
+          history.record(trace, `开始转发音频 · ${ticket.source} · HTTP ${response.status}`, ticket.fetched ? undefined : '已取流')
           if (!ticket.fetched && ticket.attempts >= 3 && state.session) observe(req.params.ticket, state.session)
           ticket.fetched = true
           reply.raw.once('close', () => {
@@ -669,7 +768,7 @@ export async function xiaoaiRoutes(app: FastifyInstance, options: Options = {}) 
         const media = await resolve(track, (label, bad) => history.record(trace!, label, undefined, bad))
         if (current !== state || !media.valid()) throw new SpeakerError('配置已变更，请重新推送')
         const pushedTitle = [local?.title || net?.name, local?.artist || net?.singer].filter(Boolean).join(' · ')
-        return await dispatch(session, speaker, trace, media, pushedTitle, mode)
+        return await dispatch(session, speaker, trace, media, pushedTitle, track.kind === 'net' ? track.platform : 'Navidrome', mode)
       } catch (err) {
         if (trace)
           history.record(trace, err instanceof SpeakerError ? err.message : '音源或设备服务异常', '推送失败', true)
