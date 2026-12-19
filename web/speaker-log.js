@@ -19,8 +19,16 @@
   const stamp = (ms) => new Date(ms).toLocaleString('zh-CN', { hour12: false })
   const clock = (ms) =>
     ms == null ? '—' : `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}`
+  const sourceLabel = ({ source, fetched }) => {
+    if (!source || source === '音乐搜索') return '来源未确认'
+    if (['待确认', '未取流', '来源未确认'].includes(source)) return source
+    if (fetched === false) return '来源未确认'
+    const name = Object.hasOwn(PLATFORM_NAME, source) ? PLATFORM_NAME[source] : source
+    return fetched === true ? `取流来源：${name}` : `记录来源：${name}`
+  }
+  const resultLabel = (item) => item.fetched === false && item.result === '已取流' ? '未确认取流' : item.result
   const origin = (item) =>
-    [item.kind === 'takeover' ? '语音接管' : '网页推送', PLATFORM_NAME[item.source] || item.source]
+    [item.kind === 'takeover' ? '语音接管' : '网页推送', sourceLabel(item)]
       .filter(Boolean)
       .join(' · ')
   const song = (item) => [item.title, item.artist].filter(Boolean).join(' · ')
@@ -52,7 +60,7 @@
         link.title = '打开此播放记录的独立链接'
         detail.replaceChildren(
           el('h3', song(item)),
-          el('p', `${item.speaker} · ${origin(item)} · ${item.result}${progress(item)}`),
+          el('p', `${item.speaker} · ${origin(item)} · ${resultLabel(item)}${progress(item)}`),
           link,
           steps,
           el('small', '进度为设备最近上报值。音频传输完成不代表播放完毕，设备可能已切换到其他内容。'),
@@ -113,7 +121,7 @@
         copy.append(el('strong', song(item)), el('small', `${item.speaker} · ${origin(item)}`))
         const result = el(
           'span',
-          item.result + progress(item),
+          resultLabel(item) + progress(item),
           /失败|未收到/.test(item.result) ? 'sl-bad' : 'sl-result',
         )
         button.append(el('time', stamp(item.started)), copy, result)
@@ -172,7 +180,7 @@
     if (!row.replies.length) article.append(el('small', '小米未返回文字回复'))
     if (row.music || row.trace || row.origin === 'xiaomi' || row.origin === 'hub') {
       const meta = el('div', null, 'sl-meta')
-      const hub = row.origin === 'hub',
+      const hub = row.origin === 'hub' && row.fetched !== false,
         native = row.origin === 'xiaomi'
       const label = hub ? 'MusicHub · 已取流' : native ? '小爱原生 · 音频响应' : '播放来源未确认'
       const source = el('span', label, hub ? 'sl-hub' : native ? 'sl-native' : 'sl-unknown')
@@ -182,7 +190,7 @@
           ? '小米返回了音频响应，不代表已听完。'
           : '尚未确认音频来源。'
       meta.append(source)
-      if (row.result) meta.append(el('span', row.result))
+      if (row.result) meta.append(el('span', resultLabel(row)))
       if (row.trace) {
         const link = el('a', '查看播放记录 →')
         link.href = `#/xiaoai/traces/${encodeURIComponent(row.trace)}`
