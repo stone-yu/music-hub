@@ -81,6 +81,29 @@ export function isMusic(query: string) {
   return !!intent && intent !== 'stop'
 }
 
+// Rotate only after filtering: unrelated search hits must not cost a platform its turn.
+function networkChoices(matches: Track[]) {
+  const buckets = new Map(['wy', 'tx', 'kg', 'kw', 'mg'].map((id) => [id, new Map<string, Track>()] as const))
+  for (const track of matches) {
+    if (track.kind !== 'net') continue
+    const bucket = buckets.get(track.platform)
+    const id = normalize(track.song.name) + '\0' + normalize(track.song.singer || '')
+    if (bucket && !bucket.has(id)) bucket.set(id, track)
+  }
+  const iterators = Array.from(buckets.values(), (bucket) => bucket.values())
+  const picks: Track[] = []
+  while (picks.length < 6) {
+    const before = picks.length
+    for (const it of iterators) {
+      const next = it.next()
+      if (!next.done) picks.push(next.value)
+      if (picks.length === 6) break
+    }
+    if (picks.length === before) break
+  }
+  return picks
+}
+
 // Each group is a single logical song. Alternative providers aren't queue entries.
 function candidates(request: Request, source: Source, songs: readonly Song[], online: Track[]) {
   const wanted = normalize(request.keyword)
@@ -121,7 +144,10 @@ function candidates(request: Request, source: Source, songs: readonly Song[], on
     for (const s of songs)
       if (!/^(mp4|mov|mkv|webm|m4v|avi)$/i.test(s.suffix || '')) add(s.title, s.artist, { kind: 'nav', id: s.id })
   } else for (const track of online) if (track.kind === 'net') add(track.song.name, track.song.singer, track)
-  if (request.kind === 'song') return { queue: exact.length ? [exact.slice(0, 6)] : [], versions: versions.slice(0, 6) }
+  if (request.kind === 'song') {
+    const choose = (tracks: Track[]) => source === 'net' ? networkChoices(tracks) : tracks.slice(0, 6)
+    return { queue: exact.length ? [choose(exact)] : [], versions: choose(versions) }
+  }
   const queue = [...groups.values()]
   if (request.kind === 'random')
     for (let i = queue.length - 1; i > 0; i--) {

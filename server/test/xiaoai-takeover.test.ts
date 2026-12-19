@@ -118,12 +118,12 @@ test('defer local variants until exact network tracks fail, but honor explicit v
     step: (_, label) => events.push(label),
   })
   assert.ok(await engine.command('a', '播放周杰伦的晴天'))
-  assert.deepEqual(played, ['kw'])
+  assert.deepEqual(played, ['wy'])
   assert.match(events[0], /个人曲库.*其他版本/)
   assert.match(events[1], /网络曲库.*匹配/)
   assert.ok(await engine.command('a', '播放周杰伦唱的晴天 Live'))
   assert.ok(await engine.command('a', '播放周杰伦的晴天伴奏版'))
-  assert.deepEqual(played, ['kw', 'live', 'alt'])
+  assert.deepEqual(played, ['wy', 'live', 'alt'])
   assert.equal(engine.state('a').queueSize, 1)
 })
 
@@ -148,10 +148,28 @@ test('network retry only accepts matching single songs, not other singers, trans
   assert.deepEqual(queries, [])
   assert.deepEqual(await networkFallback('播放林俊杰唱的晴天', lookup, signal), [])
   assert.deepEqual(await networkFallback('播放周杰伦的晴天 Live', lookup, signal), [])
-  assert.deepEqual((await networkFallback('播放周杰伦的《晴天》', lookup, signal)).map(key), ['kw', 'wy'])
+  assert.deepEqual((await networkFallback('播放周杰伦的《晴天》', lookup, signal)).map(key), ['wy', 'kw'])
   assert.equal(queries.at(-1), '周杰伦 晴天')
   await assert.rejects(networkFallback('播放晴天', lookup, AbortSignal.abort()))
   assert.equal(queries.length, 3)
+})
+
+test('成全: rotate exact hits across platforms before duplicates or live versions', async () => {
+  const lookup: TakeoverOptions['search'] = async (keyword) => ({
+    keyword, page: 1,
+    results: (['kw', 'kg', 'tx', 'wy', 'mg'] as const).map((platform) => ({
+      platform, ok: true, total: 7,
+      list: ['江辰', '刘若英', '刘若英', '林宥嘉', '金钰儿', '井胧', '赵传'].map((singer, songmid) => ({
+        name: songmid === 0 && platform !== 'kw' ? '成全 (Live)' : '成全',
+        singer, songmid, source: platform, types: [], _types: {},
+      })),
+    })),
+  })
+  const signal = new AbortController().signal
+  const list = await networkFallback('播放成全', lookup, signal)
+  assert.deepEqual(list.map(key), ['wy', 'tx', 'kg', 'kw', 'mg', 'wy'])
+  assert.ok(list.every((t) => t.kind === 'net' && t.song.name === '成全'))
+  assert.deepEqual((await networkFallback('播放刘若英的成全', lookup, signal)).map(key), ['wy', 'tx', 'kg', 'kw', 'mg'])
 })
 
 test('resolution failures try the next source; ambiguous device failures never replay', async (t) => {
@@ -169,15 +187,15 @@ test('resolution failures try the next source; ambiguous device failures never r
     play: async (_, track) => {
       calls.push(key(track))
       if (calls.length === 4) throw Error('unknown delivery')
-      return key(track) === 'wy'
+      return key(track) === 'kw'
     },
   })
   assert.ok(await engine.command('a', '播放周杰伦的晴天'))
-  assert.deepEqual(calls, ['studio', 'kw', 'wy'])
+  assert.deepEqual(calls, ['studio', 'wy', 'kw'])
   assert.equal(await engine.advance('a'), false)
   engine.start('b', 'net')
   assert.equal(await engine.command('b', '播放晴天'), false)
-  assert.deepEqual(calls, ['studio', 'kw', 'wy', 'kw'])
+  assert.deepEqual(calls, ['studio', 'wy', 'kw', 'wy'])
   assert.deepEqual([started, failed], [2, 1])
 })
 
