@@ -42,10 +42,12 @@ test('Mina: QR exchange preserves numeric nonce and sends only service credentia
   const qr = await client.start()
   const session = await client.poll(qr)
   assert.ok(session)
-  assert.doesNotMatch(JSON.stringify(session), /private/)
+  assert.equal(session.refreshToken, 'private')
+  assert.ok(session.tokenAt)
   const devices = await client.devices(session)
   assert.equal(devices[0]?.name, '书房')
   assert.doesNotMatch(JSON.stringify(devices), /secret/)
+  assert.doesNotMatch(JSON.stringify(devices), /private/)
   assert.equal(calls.at(-1), '/admin/v2/device_list')
 })
 

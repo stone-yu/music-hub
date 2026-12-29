@@ -2120,6 +2120,8 @@ function clearApiKeyPanel() {
   ++apiKeyRequest
   $('#apikey-reveal-row').hidden = true
   $('#apikey-value').textContent = ''
+  $('#apikey-copy-current').hidden = true
+  $('#apikey-copy-current').disabled = false
 }
 const speakerToggle = $('#speaker-key-toggle')
 function renderSpeakerPermission(configured, enabled) {
@@ -2149,7 +2151,9 @@ speakerToggle.onclick = async () => {
 }
 function renderApiKeyStatus(configured, speakerEnabled) {
   renderSpeakerPermission(configured, speakerEnabled)
-  $('#apikey-status').textContent = configured ? '已设置（明文不再显示）' : '未设置'
+  $('#apikey-status').textContent = configured ? '已设置' : '未设置'
+  $('#apikey-copy-current').hidden = !configured
+  $('#apikey-copy-current').disabled = false
   $('#apikey-gen').textContent = configured ? '重新生成' : '生成 APPKEY'
   $('#apikey-gen').disabled = false
   $('#apikey-revoke').hidden = !configured
@@ -2197,11 +2201,46 @@ $('#apikey-revoke').onclick = async () => {
   } catch (err) { if (request === apiKeyRequest) { toast(`撤销失败：${err.message}`); loadApiKeyPanel() } }
   finally { if (request === apiKeyRequest) gen.disabled = revoke.disabled = false }
 }
+async function copyApiKey(value) {
+  let copied = false
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(value)
+      copied = true
+    }
+  } catch {}
+  if (!copied) {
+    const field = document.createElement('textarea')
+    try {
+      field.value = value
+      field.readOnly = true
+      field.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0'
+      document.body.append(field)
+      field.select()
+      copied = document.execCommand('copy') === true
+    } catch {} finally { field.remove() }
+  }
+  toast(copied ? '已复制' : '无法自动复制，请手动选择密钥复制')
+  return copied
+}
+$('#apikey-copy-current').onclick = async () => {
+  const button = $('#apikey-copy-current')
+  if (button.disabled) return
+  button.disabled = true
+  try {
+    const r = await fetchJSON('/api/v1/settings/apikey')
+    if (typeof r.apiKey !== 'string' || !r.apiKey) throw new Error('尚未生成 APPKEY')
+    if (!(await copyApiKey(r.apiKey))) {
+      $('#apikey-value').textContent = r.apiKey
+      $('#apikey-reveal-row').hidden = false
+    }
+  } catch (err) { toast(`复制失败：${err.message}`) }
+  finally { button.disabled = false }
+}
 $('#apikey-copy').onclick = async () => {
   const value = $('#apikey-value').textContent
   if (!value) return
-  try { await navigator.clipboard.writeText(value); toast('已复制') }
-  catch { toast('无法自动复制，请手动选择密钥复制') }
+  await copyApiKey(value)
 }
 function renderApiTable(box, headings, rows, codeColumn) {
   const table = document.createElement('table')

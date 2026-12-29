@@ -4,7 +4,8 @@
  *   PATCH /api/v1/settings             局部更新配置（下载/告警/冒烟）
  *   POST /api/v1/settings/notify/test  测试告警推送
  *
- * 安全：apiKey / webLogin.password 不回传明文，只回传是否已设置。
+ * 安全：通用设置视图不回传 apiKey / webLogin.password 明文，只回传是否已设置；
+ * 已生成 APPKEY 的重新复制走单独的网页会话接口。
  */
 import crypto from 'node:crypto'
 import path from 'node:path'
@@ -25,7 +26,7 @@ function safeView(absolutePaths = false) {
   return {
     ...(absolutePaths ? { musicRoot: MUSIC_DIR, dataRoot: MUSIC_DIR } : {}),
     auth: {
-      // 只回传是否已设置 API Key，绝不回传明文（明文仅在生成的那一次响应里出现）
+      // 通用视图只回传是否已设置；明文由生成响应和独立的网页复制接口提供。
       apiKeySet: !!config.auth.apiKey,
       speakerEnabled: speakerEnabled(),
     },
@@ -193,7 +194,7 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
   })
 
   // 随机生成一个新的 API Key：存盘并「仅此一次」在响应里返回明文。
-  // 之后任何 GET /settings 都只能看到 apiKeySet=true，拿不到明文。
+  // 通用 GET /settings 仍只回传 apiKeySet；已生成密钥仅通过下方需网页会话的专用接口读取，用于重新复制。
   app.post('/api/v1/settings/apikey/generate', async (req, reply) => {
     reply.header('Cache-Control', 'no-store')
     if (!canManageKey(req)) return reply.code(403).send({ error: '请在网页登录后管理 APPKEY' })
@@ -203,6 +204,15 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
     patchConfig({ auth: { apiKey: key } })
     // 明文只在这里出现一次；提醒前端立即展示并让用户保存
     return { apiKey: key, once: true, speakerEnabled: false }
+  })
+
+  // 供已登录的网页重新复制当前 APPKEY。API Key 本身不能调用此接口，
+  // 通用设置接口也不回传明文，避免把密钥扩散到无关响应或日志。
+  app.get('/api/v1/settings/apikey', async (req, reply) => {
+    reply.header('Cache-Control', 'no-store')
+    if (!canManageKey(req)) return reply.code(403).send({ error: '请在网页登录后管理 APPKEY' })
+    if (!config.auth.apiKey) return reply.code(404).send({ error: '尚未生成 APPKEY' })
+    return { apiKey: config.auth.apiKey }
   })
 
   app.post<{ Body: { speakerEnabled?: boolean } }>('/api/v1/settings/apikey/speaker', { bodyLimit: 256 }, async (req, reply) => {

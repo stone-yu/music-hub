@@ -45,6 +45,7 @@ test('API catalog is populated and call history is bounded', async t => {
   assert.ok(endpoints.some(endpoint => endpoint.path === '/api/v1/download/batch'))
   assert.deepEqual(endpoints.filter(endpoint => endpoint.group === '客户端').map(endpoint => `${endpoint.method} ${endpoint.path}`), [
     'GET /api/v1/client/connection', 'GET /api/v1/client/download-options', 'GET /api/v1/client/sources',
+    'POST /api/v1/client/lyrics',
     'GET /api/v1/client/metadata/capabilities', 'POST /api/v1/client/metadata/read', 'POST /api/v1/client/metadata/cover/read',
     'PATCH /api/v1/client/metadata', 'POST /api/v1/client/download',
     'POST /api/v1/client/download/batch',

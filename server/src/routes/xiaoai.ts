@@ -7,7 +7,16 @@ import { speakerEnabled } from '../core/auth/index.js'
 import { hasWebSession, isKeyCall } from './auth.js'
 import { proxyMediaStream } from '../core/media-stream.js'
 import { searchService, ALL_PLATFORMS } from '../core/search/index.js'
-import { Mina, playCommand, SpeakerError, type Pairing, type Session, type Speaker } from '../core/xiaoai/mina.js'
+import {
+  Mina,
+  playCommand,
+  SpeakerError,
+  SpeakerReauthError,
+  SpeakerUnauthorizedError,
+  type Pairing,
+  type Session,
+  type Speaker,
+} from '../core/xiaoai/mina.js'
 import { readMedia, resolveMedia, type Track, type Media } from '../core/xiaoai/media.js'
 import { library } from '../core/library/cache.js'
 import { speakerHistory, type Filter } from '../core/xiaoai/history.js'
@@ -24,7 +33,8 @@ type Preference = { device: string; enabled: boolean; priority: 'local' | 'netwo
 type State = { base: string; session?: Session; takeover?: Preference[] }
 type Options = {
   dir?: string
-  mina?: Pick<Mina, 'start' | 'poll' | 'devices' | 'command'> & Partial<Pick<Mina, 'conversations' | 'execute'>>
+  mina?: Pick<Mina, 'start' | 'poll' | 'devices' | 'command'> &
+    Partial<Pick<Mina, 'conversations' | 'execute' | 'refresh'>>
   search?: typeof searchService.searchAggregate
   resolve?: typeof resolveMedia
   read?: typeof readMedia
@@ -108,7 +118,9 @@ export async function xiaoaiRoutes(app: FastifyInstance, options: Options = {}) 
     history.record(ticket.trace, reason, ticket.ended ? undefined : !ticket.fetched ? '未收到取流' : reason)
   }
   async function status(session: Session, device: string, ticket?: Ticket) {
-    const res = await mina.command(session, device, { method: 'player_get_play_status', message: {} })
+    const res = await withAuth(session, (s) =>
+      mina.command(s, device, { method: 'player_get_play_status', message: {} }),
+    )
     if (session !== state.session) throw new SpeakerError('账号已变更，请刷新设备')
     if (ticket && !ticket.ended && [...tickets.values()].includes(ticket) && res.status !== undefined) {
       const label = ['已停止', '播放中', '已暂停', '空闲'][res.status] || '未知'
@@ -166,11 +178,14 @@ export async function xiaoaiRoutes(app: FastifyInstance, options: Options = {}) 
     ).unref()
   }
   const active = new Set<string>()
-  function save(next: State, preferencesOnly = false) {
+  function write(next: State) {
     mkdirSync(dir, { recursive: true })
     const tmp = file + '.' + key()
     writeFileSync(tmp, JSON.stringify(next), { mode: 0o600, flag: 'wx' })
     renameSync(tmp, file)
+  }
+  function save(next: State, preferencesOnly = false) {
+    write(next)
     if (preferencesOnly) {
       state.takeover = next.takeover
       return
@@ -180,6 +195,82 @@ export async function xiaoaiRoutes(app: FastifyInstance, options: Options = {}) 
     state = next
     for (const k of tickets.keys()) drop(k, '配置变更，链接失效')
     synchronize()
+  }
+  const REAUTH_MESSAGE = '小米授权已失效，请重新扫码'
+  let refreshing: Promise<Session> | undefined
+  function markReauth(session: Session) {
+    if (state.session !== session || session.reauth) return
+    session.reauth = true
+    // Xiaomi explicitly rejected the credentials. Drop them at rest instead of keeping unusable secrets.
+    session.token = ''
+    delete session.refreshToken
+    delete session.miot
+    delete session.cUserId
+    try {
+      write(state)
+    } catch {
+      app.log.warn('小爱音箱授权状态保存失败')
+    }
+    app.log.warn('小爱音箱授权已失效，需要重新扫码')
+    for (const id of running) engine.stop(id)
+    running.clear()
+    clearTimeout(retry)
+    retry = undefined
+  }
+  async function refreshSession(session: Session): Promise<Session> {
+    if (state.session !== session) throw new SpeakerError('账号已变更，请刷新设备')
+    if (session.reauth || !session.refreshToken || !mina.refresh) {
+      markReauth(session)
+      throw new SpeakerReauthError(REAUTH_MESSAGE)
+    }
+    if (!refreshing) {
+      refreshing = (async () => {
+        try {
+          let next: Session
+          try {
+            next = await mina.refresh!(session)
+          } catch (err) {
+            if (err instanceof SpeakerReauthError) markReauth(session)
+            throw err
+          }
+          if (state.session !== session || session.reauth) throw new SpeakerError('账号已变更，请刷新设备')
+          if (next.uid !== session.uid || next.did !== session.did) throw new SpeakerError('账号已变更，请刷新设备')
+          const merged: Session = { ...next }
+          delete merged.reauth
+          // Persist first, but keep working in memory if the disk is temporarily unavailable.
+          try {
+            write({ ...state, session: merged })
+          } catch {
+            app.log.warn('小爱音箱刷新凭据保存失败')
+          }
+          Object.assign(session, merged)
+          delete session.reauth
+          app.log.info('小爱音箱授权已自动续期')
+          return session
+        } finally {
+          refreshing = undefined
+        }
+      })()
+    }
+    return refreshing
+  }
+  async function withAuth<T>(session: Session, operation: (session: Session) => Promise<T>): Promise<T> {
+    if (session.reauth) throw new SpeakerReauthError(REAUTH_MESSAGE)
+    try {
+      return await operation(session)
+    } catch (err) {
+      if (!(err instanceof SpeakerUnauthorizedError)) throw err
+      const next = await refreshSession(session)
+      try {
+        return await operation(next)
+      } catch (retryErr) {
+        if (retryErr instanceof SpeakerUnauthorizedError) {
+          markReauth(session)
+          throw new SpeakerReauthError(REAUTH_MESSAGE)
+        }
+        throw retryErr
+      }
+    }
   }
   function expire() {
     if (pairing && pairing.expires <= now()) pairing = undefined
@@ -237,7 +328,7 @@ export async function xiaoaiRoutes(app: FastifyInstance, options: Options = {}) 
     }
     tickets.set(token, next)
     try {
-      await mina.command(session, device, command)
+      await withAuth(session, (s) => mina.command(s, device, command))
     } catch (err) {
       tickets.delete(token)
       throw err
@@ -292,7 +383,7 @@ export async function xiaoaiRoutes(app: FastifyInstance, options: Options = {}) 
     poll: async (device, signal) => {
       const { session, speaker } = target(device, signal)
       if (!mina.conversations) throw new SpeakerError('无法读取对话')
-      const { rows } = await mina.conversations(session, speaker, now(), signal)
+      const { rows } = await withAuth(session, (s) => mina.conversations!(s, speaker, now(), signal))
       return rows
     },
     started(device, ctx) {
@@ -355,6 +446,7 @@ export async function xiaoaiRoutes(app: FastifyInstance, options: Options = {}) 
       (p) =>
         p.enabled &&
         state.session &&
+        !state.session.reauth &&
         state.base &&
         config.auth.enabled &&
         !closed &&
@@ -388,14 +480,22 @@ export async function xiaoaiRoutes(app: FastifyInstance, options: Options = {}) 
   }
   async function resume() {
     const session = state.session
-    if (!session || !config.auth.enabled || !state.base || !state.takeover?.some((p) => p.enabled) || closed) return
+    if (
+      !session ||
+      session.reauth ||
+      !config.auth.enabled ||
+      !state.base ||
+      !state.takeover?.some((p) => p.enabled) ||
+      closed
+    )
+      return
     try {
-      const found = await mina.devices(session)
+      const found = await withAuth(session, (s) => mina.devices(s))
       if (session !== state.session || closed) return
       speakers = found
       synchronize()
     } catch {
-      if (!closed && session === state.session) retry = setTimeout(resume, 60000).unref()
+      if (!closed && session === state.session && !session.reauth) retry = setTimeout(resume, 60000).unref()
     }
   }
   void resume()
@@ -559,7 +659,11 @@ export async function xiaoaiRoutes(app: FastifyInstance, options: Options = {}) 
       if (req.method === 'POST' && req.headers['x-musichub-speaker'] !== '1')
         return reply.code(403).send({ error: '需要网页操作' })
     })
-    panel.get(api, async () => ({ linked: !!state.session, base: state.base }))
+    panel.get(api, async () => ({
+      linked: !!state.session,
+      base: state.base,
+      ...(state.session?.reauth ? { reauthRequired: true } : {}),
+    }))
     panel.get<{ Querystring: Filter }>(api + '/history', async (req, reply) => {
       if (!state.session) return { rows: [], devices: [], page: 1, total: 0, unlinked: true }
       if (Object.values(req.query).some((x) => typeof x !== 'string'))
@@ -585,7 +689,7 @@ export async function xiaoaiRoutes(app: FastifyInstance, options: Options = {}) 
         const before = req.body.before ?? now()
         if (!Number.isSafeInteger(before) || before <= 0 || before > now())
           return reply.code(400).send({ error: '无效的对话时间' })
-        const result = await mina.conversations(session, speaker, before)
+        const result = await withAuth(session, (s) => mina.conversations!(s, speaker, before))
         if (session !== state.session) throw new SpeakerError('账号已变更，请重新选择音箱')
         return {
           ...result,
@@ -638,7 +742,14 @@ export async function xiaoaiRoutes(app: FastifyInstance, options: Options = {}) 
     panel.get(api + '/devices', async () => {
       const session = state.session
       if (!session) return { devices: [] }
-      const devices = await mina.devices(session)
+      if (!session.miot && session.refreshToken && mina.refresh && !session.reauth) {
+        try {
+          await refreshSession(session)
+        } catch (err) {
+          if (err instanceof SpeakerReauthError) throw err
+        }
+      }
+      const devices = await withAuth(session, (s) => mina.devices(s))
       if (session !== state.session) throw new SpeakerError('账号已变更，请刷新设备')
       speakers = devices
       synchronize()
@@ -714,15 +825,21 @@ export async function xiaoaiRoutes(app: FastifyInstance, options: Options = {}) 
           const text = typeof req.body.text === 'string' ? req.body.text.trim() : ''
           if (!text || text.length > 100 || /[\u0000-\u001f\u007f]/.test(text))
             return reply.code(400).send({ error: '请输入 1 至 100 字的单行指令' })
-          if (!mina.execute || !session.miot) throw new SpeakerError('请重新扫码授权米家文字指令')
-          await mina.execute(session, speaker, text)
+          if (!mina.execute) throw new SpeakerError('请重新扫码授权米家文字指令')
+          if (!session.miot && session.refreshToken && mina.refresh && !session.reauth)
+            await refreshSession(session)
+          if (!session.miot)
+            throw new SpeakerError(session.refreshToken ? '米家授权暂不可用，请稍后重试' : '请重新扫码授权米家文字指令')
+          await withAuth(session, (s) => mina.execute!(s, speaker, text))
           return { ok: true }
         }
         if (['play', 'pause', 'stop'].includes(action)) {
-          const result = await mina.command(session, device, {
-            method: 'player_play_operation',
-            message: { action, media: 'app_ios' },
-          })
+          const result = await withAuth(session, (s) =>
+            mina.command(s, device, {
+              method: 'player_play_operation',
+              message: { action, media: 'app_ios' },
+            }),
+          )
           if (ticket)
             history.record(ticket.trace, `下发控制 · ${{ play: '继续', pause: '暂停', stop: '停止' }[action]}`)
           if (action === 'stop') revoke(device)
@@ -735,10 +852,12 @@ export async function xiaoaiRoutes(app: FastifyInstance, options: Options = {}) 
           volume >= 0 &&
           volume <= 100
         ) {
-          const result = await mina.command(session, device, {
-            method: 'player_set_volume',
-            message: { volume, media: 'app_ios' },
-          })
+          const result = await withAuth(session, (s) =>
+            mina.command(s, device, {
+              method: 'player_set_volume',
+              message: { volume, media: 'app_ios' },
+            }),
+          )
           if (ticket) history.record(ticket.trace, `下发音量 · ${volume}%`)
           return result
         }

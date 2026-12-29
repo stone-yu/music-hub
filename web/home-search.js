@@ -187,6 +187,7 @@
     lifetime,
     selection = 0,
     paired = false,
+    relink = false,
     savedBase = ''
   function post(path, body = {}, signal) {
     return fetchJSON(api + path, {
@@ -196,19 +197,21 @@
       signal,
     })
   }
-  function showLink(linked) {
-    paired = linked
-    $('#speaker-unlink').hidden = $('#speaker-devices').hidden = !linked
+  function showLink(linked, reauthRequired = false) {
+    relink = linked && reauthRequired
+    paired = linked && !reauthRequired
+    $('#speaker-unlink').hidden = !linked
+    $('#speaker-devices').hidden = !paired
     pair.textContent = linked ? '重新扫码' : '扫码连接小米账号'
     image.hidden = true
-    settings.open = !linked || !savedBase
-    if (!linked) {
+    settings.open = !paired || !savedBase
+    if (!paired) {
       clearConversation()
       stopStatus()
       devices = []
       bar.hidden = true
       device.replaceChildren()
-      note('请先扫码连接米家账号。')
+      note(reauthRequired ? '小米授权已失效，请重新扫码连接。' : '请先扫码连接米家账号。')
     }
   }
   function stopStatus() {
@@ -435,7 +438,7 @@
       savedBase = state.base
       base.value =
         savedBase || (!['localhost', '127.0.0.1', '[::1]'].includes(location.hostname) ? location.origin : '')
-      showLink(state.linked)
+      showLink(state.linked, state.reauthRequired === true)
       if (paired) await refresh()
       initialized = true
     })().finally(() => {
@@ -468,7 +471,7 @@
     if (!initialized) {
       note('正在读取配置…')
       run(initialize)
-    } else if (!paired) showLink(false)
+    } else if (!paired) showLink(relink, relink)
     else if (device.value && (remote || errors || $('#speaker-state').textContent === '查询中…')) queryStatus(true)
   }
   $('#speaker-close').onclick = () => dialog.close()

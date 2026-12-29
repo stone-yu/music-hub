@@ -340,7 +340,7 @@ curl -b cookie.txt -X POST http://127.0.0.1:23330/api/v1/sources/upload \
 
 ## 5. 设置 Settings
 
-> **安全**：`apiKey` 与 `webLogin.password` 永不回传明文，只回传是否已设置（布尔）。空字符串的密钥字段视为「不修改」。
+> **安全**：通用设置接口不回传 `apiKey` 或 `webLogin.password` 明文，只回传是否已设置（布尔）。已生成的 APPKEY 仅可通过需网页会话的专用接口读取，用于重新复制；该接口不记录调用历史，响应带 `Cache-Control: no-store`。空字符串的密钥字段视为「不修改」。
 
 ### GET /api/v1/settings
 
@@ -375,11 +375,15 @@ curl -b cookie.txt -X PATCH http://127.0.0.1:23330/api/v1/settings \
 
 ### POST /api/v1/settings/apikey/generate
 
-生成新的 API Key（`ro_` + 32 字节 base64url）。**明文仅在本次响应返回一次**，之后只能看到 `apiKeySet=true`。
+生成新的 API Key（`ro_` + 32 字节 base64url）。**明文在本次响应返回**；之后网页可点击「复制」通过专用接口重新读取，通用设置接口仍只返回 `apiKeySet=true`。
 
 **响应**：`{ "apiKey": "ro_xxxx...", "once": true, "speakerEnabled": false }`
 
 > 生成即覆盖旧 Key，且不继承小爱音箱权限。请立即保存。
+
+### GET /api/v1/settings/apikey
+
+仅限已登录的网页会话（关闭鉴权时沿用现有管理规则）；只带 APPKEY 的请求返回 `403`。返回当前 APPKEY 明文 `{ "apiKey": "ro_xxxx..." }` 供页面重新复制，未生成时返回 `404`。响应不回传其他配置、不进入 APPKEY 调用记录，且带 `Cache-Control: no-store`。APPKEY 只应通过 HTTPS 或可信局域网访问，服务日志不记录响应体。
 
 ### POST /api/v1/settings/apikey/speaker
 

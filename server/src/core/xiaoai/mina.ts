@@ -28,11 +28,34 @@ const musicModels = new Set(
     ' ',
   ),
 )
-export type Session = { uid: string; token: string; did: string; miot?: { token: string; ssecurity: string } }
+export type Session = {
+  uid: string
+  token: string
+  did: string
+  /** Long-lived passToken: only exchanged for service tokens, never sent to Mina/MIoT APIs. */
+  refreshToken?: string
+  cUserId?: string
+  tokenAt?: number
+  /** Set only after Xiaomi explicitly rejects the refresh token. */
+  reauth?: boolean
+  miot?: { token: string; ssecurity: string }
+}
 export type Speaker = { id: string; name: string; hardware: string; presence: string; miotDid?: string }
 export type Pairing = { did: string; image: string; pollUrl: string; expires: number }
 export type Command = { method: string; message: Record<string, unknown> }
 export class SpeakerError extends Error {}
+/** A short-lived Mina/MIoT token was rejected; the caller may renew once. */
+export class SpeakerUnauthorizedError extends SpeakerError {}
+/** Xiaomi explicitly rejected the passToken or grant; only a new QR login can recover. */
+export class SpeakerReauthError extends SpeakerError {}
+
+function tokenRejected(res: any) {
+  if (!res || res.code === 0) return false
+  const detail = [res.message, res.msg, res.desc, res.description]
+    .filter((value): value is string => typeof value === 'string')
+    .join(' ')
+  return /auth|token|授权|登录/i.test(detail)
+}
 
 function trusted(input: string) {
   const u = new URL(input)
@@ -41,8 +64,11 @@ function trusted(input: string) {
   return u.href
 }
 
-async function decode(r: Response) {
-  if (r.status === 401 || r.status === 403) throw new SpeakerError('小米授权已失效，请重新扫码')
+async function decode(r: Response, auth: 'reauth' | 'token' = 'reauth') {
+  if (r.status === 401 || r.status === 403) {
+    if (auth === 'token') throw new SpeakerUnauthorizedError('小米授权已过期，请重新扫码')
+    throw new SpeakerReauthError('小米授权已失效，请重新扫码')
+  }
   if (!r.ok) throw new SpeakerError(`小米服务暂不可用 (${r.status})`)
   const text = (await r.text())
     .replace(/^\s*&&&START&&&/, '')
@@ -127,17 +153,52 @@ export class Mina {
     const extra =
       `userId=${uid}; deviceId=${did}; sdkVersion=3.8.6` + (grant.cUserId ? `; cUserId=${grant.cUserId}` : '')
     const primary = await this.exchange('micoapi', uid, did, `passToken=${grant.passToken}; ${extra}`)
-    const session: Session = { uid, did, token: primary.token }
-    // The account grant can rotate. Use it only for this exchange; never persist it.
-    const cookie = `passToken=${primary.rotated || grant.passToken}; ${extra}`
+    const refreshToken = primary.rotated || grant.passToken
+    const session: Session = {
+      uid,
+      did,
+      token: primary.token,
+      refreshToken,
+      tokenAt: Date.now(),
+    }
+    if (grant.cUserId) session.cUserId = String(grant.cUserId)
+    // The account grant can rotate. Keep the newest passToken for renewal, but never send it to Mina/MIoT APIs.
+    const cookie = `passToken=${refreshToken}; ${extra}`
     const home = await this.exchange('xiaomiio', uid, did, cookie).catch(() => undefined)
-    if (home) session.miot = { token: home.token, ssecurity: home.ssecurity }
+    if (home) {
+      session.miot = { token: home.token, ssecurity: home.ssecurity }
+      if (home.rotated) session.refreshToken = home.rotated
+      session.tokenAt = Date.now()
+    }
     return session
+  }
+
+  /**
+   * Renew short-lived service tokens from the persisted passToken. A rejected passToken is terminal;
+   * network/upstream failures stay retryable and must not make the user scan again.
+   */
+  async refresh(s: Session): Promise<Session> {
+    if (!s.refreshToken) throw new SpeakerReauthError('小米授权已失效，请重新扫码')
+    const extra = `userId=${s.uid}; deviceId=${s.did}; sdkVersion=3.8.6` + (s.cUserId ? `; cUserId=${s.cUserId}` : '')
+    const primary = await this.exchange('micoapi', s.uid, s.did, `passToken=${s.refreshToken}; ${extra}`)
+    const next: Session = { ...s, token: primary.token, refreshToken: primary.rotated || s.refreshToken }
+    delete next.reauth
+    // Mi Home has its own service token. Keep the Mina token when that secondary exchange fails transiently.
+    try {
+      const home = await this.exchange('xiaomiio', s.uid, s.did, `passToken=${next.refreshToken}; ${extra}`)
+      next.miot = { token: home.token, ssecurity: home.ssecurity }
+      if (home.rotated) next.refreshToken = home.rotated
+    } catch (error) {
+      if (error instanceof SpeakerReauthError) throw error
+    }
+    next.tokenAt = Date.now()
+    return next
   }
 
   private async exchange(sid: 'micoapi' | 'xiaomiio', uid: string, did: string, cookie: string) {
     const response = await this.call(`${account}/pass/serviceLogin?sid=${sid}&_json=true`, did, cookie)
     const login = await decode(response)
+    if (Number(login.code) === 70016) throw new SpeakerReauthError('小米授权已失效，请重新扫码')
     if (login.code || (login.userId != null && String(login.userId) !== uid))
       throw new SpeakerError('小米账号授权异常')
     const rotated = response.headers
@@ -161,6 +222,7 @@ export class Mina {
         ?.split(';')[0]
         ?.slice('serviceToken='.length)
       if (token && sts.status < 400) return { token, ssecurity: login.ssecurity, rotated }
+      if (sts.status === 401 || sts.status === 403) throw new SpeakerReauthError('小米授权已失效，请重新扫码')
       const loc = sts.headers.get('location')
       if (!loc) break
       next = new URL(loc, next).href
@@ -180,7 +242,10 @@ export class Mina {
         s.did,
         `userId=${s.uid}; serviceToken=${s.token}; channel=MI_APP_STORE`,
       ),
+      'token',
     )
+    if (res.code !== 0 && tokenRejected(res))
+      throw new SpeakerUnauthorizedError('小米授权已过期，请重新扫码')
     if (res.code !== 0 || !Array.isArray(res.data))
       throw new SpeakerError('获取设备失败，请检查小米账号授权或重新扫码')
     return res.data
@@ -219,10 +284,11 @@ export class Mina {
         redirect: 'manual',
         signal: AbortSignal.timeout(8000),
       })
-      if (response.status === 401 || response.status === 403) throw new SpeakerError('米家授权已失效，请重新扫码')
-      const res = await decode(response)
-      if (res.code !== 0 && /auth|token/i.test(String(res.message)))
-        throw new SpeakerError('米家授权已失效，请重新扫码')
+      if (response.status === 401 || response.status === 403)
+        throw new SpeakerUnauthorizedError('米家授权已失效，请重新扫码')
+      const res = await decode(response, 'token')
+      if (tokenRejected(res))
+        throw new SpeakerUnauthorizedError('米家授权已失效，请重新扫码')
       if (res.code !== 0 || res.result?.code !== 0) throw new SpeakerError('米家或音箱未确认文字指令，请检查设备状态')
     } catch (error) {
       if (error instanceof SpeakerError) throw error
@@ -263,7 +329,10 @@ export class Mina {
           10000,
           signal,
         ),
+        'token',
       )
+      if (res.code !== 0 && tokenRejected(res))
+        throw new SpeakerUnauthorizedError('小米授权已过期，请重新扫码')
       if (res.code !== 0) throw new SpeakerError('读取语音记录失败，请确认授权')
       const data = res.data === '' ? { records: [] } : typeof res.data === 'string' ? JSON.parse(res.data) : res.data
       records = data?.records
@@ -303,7 +372,10 @@ export class Mina {
     })
     const res = await decode(
       await this.call(`${mina}/remote/ubus`, s.did, `userId=${s.uid}; serviceToken=${s.token}`, body, 6500, signal),
+      'token',
     )
+    if (res.code !== 0 && tokenRejected(res))
+      throw new SpeakerUnauthorizedError('小米授权已过期，请重新扫码')
     if (res.code !== 0) throw new SpeakerError('指令未送达，请检查音箱是否在线或重新扫码')
     const data = typeof res.data === 'string' ? JSON.parse(res.data) : res.data
     if (data?.code != null && data.code !== 0) throw new SpeakerError('音箱拒绝指令，请检查设备或切换推流方式')

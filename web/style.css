@@ -250,6 +250,9 @@ td.act button:hover { background: var(--accent-hover); }
 .apikey-reveal { flex: 1; display: flex; align-items: center; gap: 10px; max-width: 500px; }
 .apikey-reveal code { flex: 1; padding: 8px 10px; background: var(--hover); border: 1px solid var(--border-strong); border-radius: 6px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; word-break: break-all; color: var(--accent); }
 .apikey-reveal button { padding: 7px 14px; border: 1px solid #d5d9e0; border-radius: 6px; background: #eef1f5; color: #333; cursor: pointer; font-size: 13px; }
+.apikey-status-row { display: flex; align-items: center; gap: 10px; }
+.apikey-status-row button { padding: 5px 12px; border: 1px solid #d5d9e0; border-radius: 6px; background: #eef1f5; color: #333; cursor: pointer; font-size: 12px; }
+.apikey-status-row button[hidden] { display: none; }
 #apikey-gen { padding: 8px 16px; border: none; border-radius: 6px; background: var(--accent); color: #fff; cursor: pointer; font-size: 13px; }
 .set-row button.danger { padding: 8px 16px; border: 1px solid #f0b4b4; border-radius: 6px; background: #fff0f0; color: var(--err); cursor: pointer; font-size: 13px; }
 .set-actions { display: flex; gap: 10px; margin-top: 6px; }
