@@ -7,6 +7,7 @@
  */
 import type { FastifyInstance } from 'fastify'
 import { sourceEngine } from '../core/source-engine/index.js'
+import { orchestrator } from '../core/orchestrator/index.js'
 import { isPlatform, type Platform } from '../core/search/index.js'
 import type { MusicInfo } from '../core/adapters/common.js'
 import type { Quality } from '../core/source-engine/lx-env.js'
@@ -28,16 +29,26 @@ export async function previewRoutes(app: FastifyInstance): Promise<void> {
     )
     if (!candidates.length) return reply.code(503).send({ error: '没有可用音源支持该平台试听' })
 
-    let lastErr = ''
-    for (const src of candidates) {
-      try {
-        const url = await sourceEngine.getMusicUrlExact(src.id, platform, musicInfo, quality)
-        if (url && /^https?:\/\//.test(url)) return { url, quality, sourceId: src.id }
-      } catch (err) {
-        lastErr = (err as Error).message
+    try {
+      const { result } = await orchestrator.resolveUrl({
+        platform,
+        musicInfo,
+        quality,
+        allowToggleSource: true,
+      })
+      if (result.url && /^https?:\/\//.test(result.url)) {
+        return {
+          url: result.url,
+          quality: result.quality,
+          sourceId: result.sourceId,
+          platform: result.platform,
+          toggled: result.toggled,
+        }
       }
+      return reply.code(503).send({ error: '试听取链失败（音源可能失效）' })
+    } catch (err) {
+      return reply.code(503).send({ error: `试听取链失败（音源可能失效）：${(err as Error).message}` })
     }
-    return reply.code(503).send({ error: `试听取链失败（音源可能失效）：${lastErr}` })
   })
 
   app.get<{ Querystring: { url?: string } }>('/api/v1/preview/proxy', async (req, reply) => {
