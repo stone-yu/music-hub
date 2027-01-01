@@ -15,6 +15,7 @@ import { settingsRoutes } from './routes/settings.js'
 import { healthRoutes } from './routes/health.js'
 import { navidromeRoutes } from './routes/navidrome.js'
 import { scrapeRoutes } from './routes/scrape.js'
+import { musicScraperRoutes } from './routes/music-scraper.js'
 import { librarySettingsRoutes } from './routes/library-settings.js'
 import { localTrackRoutes } from './routes/local-track.js'
 import { trackArtworkRoutes } from './routes/track-artwork.js'
@@ -86,6 +87,7 @@ async function main(): Promise<void> {
   await app.register(localTrackRoutes)
   await app.register(trackArtworkRoutes)
   await app.register(scrapeRoutes)
+  await app.register(musicScraperRoutes)
   await app.register(playlistSquareRoutes)
   await app.register(previewRoutes)
   await app.register(rankRoutes)

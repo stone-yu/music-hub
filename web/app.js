@@ -216,6 +216,7 @@ const navigation = {
   home: [['推荐','home','','recommended'],['歌曲','lib-songs','','songs'],['专辑','groups','album','albums'],['歌手','groups','artist','artists'],['歌单','lib-playlists','','playlists'],['收藏','lib-songs','starred','favorites']],
   search: [['热歌','search','3778678','hot'],['飙升','search','19723756','trending'],['原创','search','2884035','original'],['歌单','playlists','','playlists']],
   tasks: [['全部','tasks','all'],['处理','tasks','active'],['失败','tasks','failed'],['完成','tasks','done']],
+  scraper: [['批量刮削','scraper','','batch']],
   sources: [['音源管理','sources','','manage']],
   xiaoai: [['设备与播放','xiaoai','','devices'],['对话记录','speaker-log','history'],['播放记录','speaker-log','traces']],
   api: [['API 列表','api-list','','endpoints'],['APPKEY','api-key','','appkey'],['调用记录','api-calls','','calls'],['客户端接入','api-guide','','guide']],
@@ -270,6 +271,7 @@ const sectionHeadings = {
   home: ['YOUR PERSONAL LIBRARY', '我的音乐', '一个只属于你的收藏空间'],
   search: ['DISCOVER SOMETHING NEW', '网络音乐', '发现新的喜欢，让它成为你的收藏'],
   tasks: ['A HOME FOR YOUR MUSIC', '任务中心', '从新的喜欢，到个人收藏。每一步都有迹可循。'],
+  scraper: ['SCRAPE YOUR LIBRARY', '音乐刮削', '按目录或歌曲文件批量补全封面、歌词与标签。'],
   mine: ['MY MUSICHUB', '我的', '设置偏好，收听电台，管理音箱。'],
   settings: ['MAKE IT YOURS', '系统设置', '连接你的曲库，安排音乐的归处。'],
   api: ['DEVELOPER TOOLS', '系统API', '查看接口、管理应用密钥与调用记录。'],
@@ -345,6 +347,7 @@ function openSection(section, index = lastChild[section], record = true) {
   if (view === 'playlists') loadPlaylists()
   if (view === 'search') { const rank = $(`#rank-tabs [data-id="${sub}"]`); $$('#rank-tabs .ptab').forEach(t => t.classList.toggle('active', t===rank)); ++networkSearchRequest; loadSearchSquare() }
   if (view === 'tasks') globalTasksTick()
+  if (view === 'scraper') window.musicScraper?.('open')
   if (view === 'sources') loadSources()
   if (view === 'api-list') loadApiList()
   if (view === 'api-key') loadApiKeyPanel()
