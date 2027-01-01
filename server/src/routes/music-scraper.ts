@@ -5,6 +5,7 @@ import { navidromeClient } from '../core/navidrome/client.js'
 import { createTrackCandidateLookup } from '../core/search/candidates.js'
 import { getLocalTrackMappings, localTrackService } from '../core/scrape/local-track-service.js'
 import { createMusicScraperService, MusicScraperError } from '../core/scrape/music-scraper.js'
+import { MAX_COVER_BASE64_LENGTH } from '../core/scrape/local-track.js'
 import { canViewApiRecords, isKeyCall } from './auth.js'
 import { prepareTrackArtwork } from './track-artwork.js'
 
@@ -79,6 +80,19 @@ export async function musicScraperRoutes(app: FastifyInstance, options: MusicScr
       return sendError(reply, error)
     }
   })
+
+  app.patch<{ Body: unknown }>(
+    '/api/v1/music-scraper/file-info',
+    { bodyLimit: 128 * 1024 + MAX_COVER_BASE64_LENGTH },
+    async (req, reply) => {
+      if (!allowBrowser(req, reply)) return
+      try {
+        return await service.updateFile(req.body ?? {})
+      } catch (error) {
+        return sendError(reply, error)
+      }
+    },
+  )
 
   app.get<{ Querystring: { root?: string; path?: string } }>('/api/v1/music-scraper/cover', async (req, reply) => {
     if (!allowBrowser(req, reply)) return

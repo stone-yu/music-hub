@@ -10,7 +10,7 @@ import type { LocalTrackIndex } from '../db/local-track-index.js'
 
 const TAG_KEYS = {
   title: 'title', artist: 'artist', album: 'album', albumArtist: 'album_artist',
-  genre: 'genre', date: 'date', trackNumber: 'track', discNumber: 'disc',
+  genre: 'genre', tags: 'tags', date: 'date', trackNumber: 'track', discNumber: 'disc',
   composer: 'composer', comment: 'comment', lyrics: 'lyrics',
   isrc: 'isrc', lyricist: 'lyricist', language: 'language', copyright: 'copyright',
   publisher: 'publisher', bpm: 'bpm', compilation: 'compilation', trackTotal: 'tracktotal', discTotal: 'disctotal',
@@ -229,7 +229,7 @@ function parsePatch(body: unknown): TrackPatch {
         || (key === 'compilation' ? number !== 0 && number !== 1 : number < 1 || number > 9999)) throw error('invalid')
       values.push([key, number])
     } else {
-      if (typeof value !== 'string' || !value.trim() || value.length > (key === 'lyrics' ? 32_768 : 2048)
+      if (typeof value !== 'string' || !value.trim() || value.length > (key === 'lyrics' ? 32_768 : key === 'tags' ? 4096 : 2048)
         || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(value)) throw error('invalid')
       values.push([key, value])
     }
@@ -425,6 +425,7 @@ function verifyTrack(root: string, relative: string, track: OpenTrack): void {
 const lowerTags = (tags: TagMap | undefined): TagMap => Object.fromEntries(Object.entries(tags ?? {}).map(([key, value]) => [key.toLowerCase(), value]))
 const TAG_ALIASES: Partial<Record<TagField, string[]>> = {
   albumArtist: ['albumartist', 'album artist'], date: ['year'],
+  tags: ['tag', 'keywords'],
   trackNumber: ['tracknumber'], discNumber: ['discnumber'], trackTotal: ['totaltracks'], discTotal: ['totaldiscs'],
   isrc: ['tsrc'], lyricist: ['text'], language: ['tlan'], copyright: ['tcop'], publisher: ['tpub'],
   lyrics: ['unsyncedlyrics', 'unsynced lyrics', 'unsynced_lyrics'],

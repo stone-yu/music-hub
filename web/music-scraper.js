@@ -11,6 +11,7 @@
     { key: 'album', label: '专辑', group: 'content' },
     { key: 'artist', label: '艺人', group: 'content' },
     { key: 'genre', label: '流派', group: 'content' },
+    { key: 'tags', label: '标签', group: 'content', batch: false },
     { key: 'albumArtist', label: '专辑艺人', group: 'tags' },
     { key: 'date', label: '发行日期', group: 'tags' },
     { key: 'trackNumber', label: '曲目号', group: 'tags' },
@@ -41,7 +42,7 @@
     audioCount: 0,
     selectedFiles: new Set(),
     selectedDirs: new Map(),
-    fields: new Set(FIELDS.map(field => field.key)),
+    fields: new Set(FIELDS.filter(field => field.batch !== false).map(field => field.key)),
     browseSeq: 0,
     loading: false,
     starting: false,
@@ -84,7 +85,7 @@
     return list
   }
 
-  function renderFileInfo(info, root, pathValue) {
+  function renderFileInfo(info, root, pathValue, notice = '') {
     const body = $id('scraper-info-body')
     if (!body) return
     const title = info.title || String(pathValue || '').split('/').pop() || '歌曲信息'
@@ -127,18 +128,128 @@
       ['位深', info.bitDepth ? `${info.bitDepth} bit` : '—'],
       ['可写回', info.editable ? '是（仅 MP3 / FLAC 安全写回）' : '否'],
     ]))
+    const editable = !!info.editable
+    const writable = new Set(Array.isArray(info.capabilities?.writableFields) ? info.capabilities.writableFields : [])
+    const allowCover = editable && info.capabilities?.cover?.write !== false
+    const originalValue = key => {
+      const value = info[key]
+      return value === null || value === undefined ? '' : String(value)
+    }
+    const form = element('form', null, 'scraper-info-form')
     const tagSection = element('section', null, 'scraper-info-section')
-    tagSection.append(
-      element('h3', '当前标签'),
-      infoRows(FIELDS.filter(field => field.key !== 'cover' && field.key !== 'lyrics')
-        .map(field => [field.label, displayValue(info[field.key])])),
-    )
-    const lyricsSection = element('section', null, 'scraper-info-section')
-    lyricsSection.append(element('h3', '当前歌词'))
-    const lyrics = typeof info.lyrics === 'string' && info.lyrics.trim() ? info.lyrics : ''
-    if (lyrics) lyricsSection.append(element('pre', lyrics, 'scraper-info-lyrics'))
-    else lyricsSection.append(element('p', '无内嵌歌词', 'scraper-info-notice'))
-    body.replaceChildren(hero, fileSection, tagSection, lyricsSection)
+    tagSection.append(element('h3', editable ? '歌曲标签（可手动修改）' : '歌曲标签（只读）'))
+    if (!editable) tagSection.append(element('p', '当前文件不支持安全写回，仅可查看。', 'scraper-info-notice'))
+    const editGrid = element('div', null, 'scraper-info-edit-grid')
+    const inputs = new Map()
+    for (const field of FIELDS.filter(item => item.key !== 'cover' && item.key !== 'lyrics')) {
+      const label = element('label', null, 'scraper-info-field')
+      label.append(element('span', field.label))
+      const input = document.createElement('input')
+      input.type = 'text'
+      input.value = originalValue(field.key)
+      input.disabled = !editable || !writable.has(field.key)
+      input.dataset.tag = field.key
+      input.setAttribute('aria-label', field.label)
+      if (field.key === 'tags') input.placeholder = '多个标签用 ; 或 , 分隔'
+      inputs.set(field.key, input)
+      label.append(input)
+      editGrid.append(label)
+    }
+    tagSection.append(editGrid)
+    const lyricsLabel = element('label', null, 'scraper-info-lyrics-field')
+    lyricsLabel.append(element('span', '歌词'))
+    const lyricsInput = document.createElement('textarea')
+    lyricsInput.rows = 6
+    lyricsInput.value = typeof info.lyrics === 'string' ? info.lyrics : ''
+    lyricsInput.disabled = !editable || !writable.has('lyrics')
+    lyricsInput.dataset.tag = 'lyrics'
+    lyricsInput.setAttribute('aria-label', '内嵌歌词')
+    lyricsLabel.append(lyricsInput)
+    tagSection.append(lyricsLabel)
+    let pendingCover = null
+    if (allowCover) {
+      const coverRow = element('div', null, 'scraper-info-cover-edit')
+      coverRow.append(element('span', '更换封面'))
+      const coverInput = document.createElement('input')
+      coverInput.type = 'file'
+      coverInput.accept = 'image/jpeg,image/png'
+      const coverNote = element('span', info.hasArtwork ? '当前已有内嵌封面' : '当前无内嵌封面', 'hint')
+      coverInput.onchange = () => {
+        const file = coverInput.files?.[0]
+        if (!file) return
+        if (file.size > 5 * 1024 * 1024) {
+          coverNote.textContent = '封面不能超过 5 MiB'
+          coverInput.value = ''
+          return
+        }
+        if (file.type !== 'image/jpeg' && file.type !== 'image/png') {
+          coverNote.textContent = '仅支持 JPEG / PNG 封面'
+          coverInput.value = ''
+          return
+        }
+        const reader = new FileReader()
+        reader.onload = () => {
+          const result = String(reader.result || '')
+          const comma = result.indexOf(',')
+          if (comma < 0) {
+            coverNote.textContent = '读取封面失败'
+            return
+          }
+          pendingCover = { mimeType: file.type, base64: result.slice(comma + 1) }
+          coverNote.textContent = `已选择新封面：${file.name}`
+        }
+        reader.onerror = () => { coverNote.textContent = '读取封面失败' }
+        reader.readAsDataURL(file)
+      }
+      coverRow.append(coverInput, coverNote)
+      tagSection.append(coverRow)
+    }
+    const actions = element('div', null, 'scraper-info-actions')
+    const save = element('button', '保存修改', 'scraper-primary scraper-info-save')
+    save.type = 'submit'
+    save.disabled = !editable
+    const reset = element('button', '重置', 'back-btn')
+    reset.type = 'button'
+    reset.onclick = () => { if (!save.disabled) renderFileInfo(info, root, pathValue) }
+    const status = element('span', notice || (editable ? '修改后点击「保存修改」写回原文件' : '当前文件不可写'), 'scraper-info-save-status')
+    actions.append(save, reset, status)
+    form.append(tagSection, actions)
+    form.onsubmit = async event => {
+      event.preventDefault()
+      if (!editable || save.disabled) return
+      const tags = {}
+      for (const [key, input] of inputs) {
+        if (input.value === originalValue(key)) continue
+        const next = input.value.trim()
+        tags[key] = next === '' ? null : next
+      }
+      if (lyricsInput.value !== originalValue('lyrics')) {
+        const next = lyricsInput.value
+        tags.lyrics = next.trim() === '' ? null : next
+      }
+      if (!Object.keys(tags).length && !pendingCover) {
+        status.textContent = '没有需要保存的修改。'
+        return
+      }
+      save.disabled = true
+      status.textContent = '正在保存并写回原文件…'
+      try {
+        const payload = { root, path: pathValue, fingerprint: info.fingerprint }
+        if (Object.keys(tags).length) payload.tags = tags
+        if (pendingCover) payload.cover = pendingCover
+        const updated = await fetchJSON('/api/v1/music-scraper/file-info', {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        })
+        if (!$id('scraper-info')?.open) return
+        renderFileInfo(updated, root, pathValue, '已保存并写回原文件')
+      } catch (error) {
+        status.textContent = `保存失败：${error.message || '未知错误'}`
+        save.disabled = false
+      }
+    }
+    body.replaceChildren(hero, fileSection, form)
   }
 
   async function openFileInfo(root, pathValue, fallbackName) {
@@ -408,7 +519,7 @@
     for (const key of Object.keys(groups)) {
       const container = groups[key]
       if (!container) continue
-      container.replaceChildren(...FIELDS.filter(field => field.group === key).map(field => {
+      container.replaceChildren(...FIELDS.filter(field => field.group === key && field.batch !== false).map(field => {
         const label = document.createElement('label')
         label.className = 'scraper-field'
         const input = document.createElement('input')
@@ -668,7 +779,7 @@
     $id('scraper-select-current')?.addEventListener('click', toggleCurrentDirectory)
     $id('scraper-clear-selection')?.addEventListener('click', clearSelection)
     $id('scraper-fields-all')?.addEventListener('click', () => {
-      state.fields = new Set(FIELDS.map(field => field.key))
+      state.fields = new Set(FIELDS.filter(field => field.batch !== false).map(field => field.key))
       renderFields()
       updateStartButton()
     })

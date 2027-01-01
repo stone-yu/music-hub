@@ -134,6 +134,37 @@ test('music scraper reads current file info and cover by mapping and relative pa
   await assert.rejects(async () => service.fileInfo({ root: '/music', path: '../secret.mp3' }), /路径格式无效/)
 })
 
+test('music scraper lets current song info be manually edited and saved', async (t) => {
+  const f = fixture()
+  t.after(f.cleanup)
+  const { deps, updates } = fakeDeps(f.root, f.library)
+  let notifications = 0
+  const service = createMusicScraperService({
+    ...deps,
+    onUpdated: () => { notifications++ },
+  } as never)
+  const updated = await service.updateFile({
+    root: '/music',
+    path: 'Artist/Album/song.mp3',
+    fingerprint: 'a'.repeat(64),
+    tags: { title: '新标题', album: null, lyrics: '新歌词' },
+  })
+  assert.equal(notifications, 1)
+  assert.equal(updated.title, '新标题')
+  assert.equal(updates.length, 1)
+  assert.equal(updates[0]?.path, '/music/Artist/Album/song.mp3')
+  assert.deepEqual(updates[0]?.tags, { title: '新标题', album: null, lyrics: '新歌词' })
+  await assert.rejects(async () => service.updateFile({
+    root: '/music', path: 'Artist/Album/song.mp3',
+  }), /没有需要保存的修改/)
+  await assert.rejects(async () => service.updateFile({
+    root: '/music', path: '../secret.mp3', fingerprint: 'a'.repeat(64), tags: { title: 'x' },
+  }), /路径格式无效/)
+  await assert.rejects(async () => service.updateFile({
+    root: '/music', path: 'Artist/Album/cover.txt', fingerprint: 'a'.repeat(64), tags: { title: 'x' },
+  }), /只能查看音频文件/)
+})
+
 test('music scraper auto-matches candidates and writes selected fields, cover and lyrics', async (t) => {
   const f = fixture()
   t.after(f.cleanup)

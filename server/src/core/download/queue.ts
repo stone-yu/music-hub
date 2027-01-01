@@ -13,6 +13,9 @@ import { taskImageUrl, readTaskDetails, toTaskView } from './task-view.js'
 import { orchestrator } from '../orchestrator/index.js'
 import { downloader, DownloadDirectoryError, requireDownloadDirectory } from './index.js'
 import { fetchLyric, fetchCoverUrl } from '../adapters/metadata.js'
+import {
+  collectProviderDownloadMeta, enrichDownloadMetadata, mergeDownloadTagMeta,
+} from './metadata.js'
 import { config } from '../config.js'
 import { logger } from '../logger.js'
 import type { MusicInfo } from '../adapters/common.js'
@@ -155,7 +158,19 @@ class DownloadQueue extends EventEmitter {
       ])
       const lyric = lyricRes?.lyric ?? null
       details.stage = 'transferring'
-      details.imageUrl ??= taskImageUrl(coverUrl)
+      const providerMeta = collectProviderDownloadMeta(input.musicInfo, effMusicInfo)
+      let enrichment = { meta: {} } as Awaited<ReturnType<typeof enrichDownloadMetadata>>
+      try {
+        enrichment = await enrichDownloadMetadata(input.musicInfo, effMusicInfo, {
+          cover: !coverUrl,
+          lyric: !lyric,
+        })
+      } catch { /* metadata enrichment is best-effort */ }
+      const tagMeta = mergeDownloadTagMeta(providerMeta, enrichment.meta)
+      const finalCoverUrl = coverUrl || enrichment.coverUrl || null
+      const finalLyric = lyric || enrichment.lyric || null
+      const album = input.musicInfo.albumName?.trim() || effMusicInfo.albumName?.trim() || enrichment.album || ''
+      details.imageUrl ??= taskImageUrl(finalCoverUrl)
       updateDetails()
 
       // 3) 下载 + 元数据（标题/歌手/专辑仍用原曲信息，保持用户搜索预期；封面/歌词用实际命中源）
@@ -165,9 +180,10 @@ class DownloadQueue extends EventEmitter {
         {
           name: input.musicInfo.name,
           singer: input.musicInfo.singer,
-          album: input.musicInfo.albumName,
-          coverUrl,
-          lyric,
+          album,
+          coverUrl: finalCoverUrl,
+          lyric: finalLyric,
+          ...tagMeta,
         },
         input.musicInfo,
         (received, total, percent) => {

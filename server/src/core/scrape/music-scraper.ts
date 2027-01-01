@@ -585,6 +585,29 @@ export function createMusicScraperService(deps: MusicScraperDependencies) {
       }
     },
 
+    async updateFile(body: unknown): Promise<LocalTrackMetadata & { artworkWritten?: true }> {
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        throw new MusicScraperError(400, '歌曲信息修改请求无效')
+      }
+      const input = body as Record<string, unknown>
+      const selected = await resolveFileQuery({ root: input.root, path: input.path })
+      const patch: Record<string, unknown> = {}
+      for (const key of ['fingerprint', 'tags', 'cover']) {
+        if (Object.hasOwn(input, key)) patch[key] = input[key]
+      }
+      if (Object.keys(patch).length === 0) throw new MusicScraperError(400, '没有需要保存的修改')
+      try {
+        const updated = await deps.localTracks.updateByPath({ ...patch, path: selected.remotePath })
+        deps.onUpdated?.(1)
+        return updated
+      } catch (error) {
+        if (error instanceof MusicScraperError) throw error
+        const status = typeof (error as { statusCode?: unknown }).statusCode === 'number'
+          ? (error as { statusCode: number }).statusCode : 500
+        throw new MusicScraperError(status, errorMessage(error))
+      }
+    },
+
     createJob(body: unknown): ScraperJobView {
       if (!body || typeof body !== 'object' || Array.isArray(body)) throw new MusicScraperError(400, '刮削请求无效')
       const input = body as Record<string, unknown>

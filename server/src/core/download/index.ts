@@ -16,8 +16,9 @@ import { config, resolveMusicSubdirectory, resolveFileInDirectory } from '../con
 import { logger } from '../logger.js'
 import type { MusicInfo } from '../adapters/common.js'
 import type { Quality } from '../source-engine/lx-env.js'
+import type { DownloadTagMetadata } from './metadata.js'
 
-export interface DownloadMeta {
+export interface DownloadMeta extends DownloadTagMetadata {
   name: string
   singer: string
   album?: string
@@ -115,6 +116,22 @@ export function embedMp3(filePath: string, meta: DownloadMeta, cover: Buffer | n
     artist: meta.singer,
     album: meta.album,
   }
+  if (meta.albumArtist) tags.performerInfo = meta.albumArtist
+  if (meta.genre) tags.genre = meta.genre
+  if (meta.date) tags.year = meta.date.slice(0, 4)
+  if (meta.trackNumber) tags.trackNumber = meta.trackTotal
+    ? `${meta.trackNumber}/${meta.trackTotal}` : String(meta.trackNumber)
+  if (meta.discNumber) tags.partOfSet = meta.discTotal
+    ? `${meta.discNumber}/${meta.discTotal}` : String(meta.discNumber)
+  if (meta.composer) tags.composer = meta.composer
+  if (meta.lyricist) tags.textWriter = meta.lyricist
+  if (meta.language) tags.language = meta.language
+  if (meta.isrc) tags.ISRC = meta.isrc
+  if (meta.bpm) tags.bpm = String(meta.bpm)
+  if (meta.publisher) tags.publisher = meta.publisher
+  if (meta.copyright) tags.copyright = meta.copyright
+  if (meta.comment) tags.comment = { language: 'chi', text: meta.comment }
+  if (meta.tags) tags.userDefinedText = [{ description: 'tags', value: meta.tags }]
   if (meta.lyric) tags.unsynchronisedLyrics = { language: 'chi', text: meta.lyric }
   if (cover) tags.image = { mime: 'image/jpeg', type: { id: 3, name: 'front cover' }, description: 'cover', imageBuffer: cover }
   const ok = NodeID3.write(tags, filePath)
@@ -129,6 +146,23 @@ export async function embedFlac(filePath: string, meta: DownloadMeta, cover: Buf
     ARTIST: meta.singer,
   }
   if (meta.album) tagMap.ALBUM = meta.album
+  if (meta.albumArtist) tagMap.ALBUMARTIST = meta.albumArtist
+  if (meta.genre) tagMap.GENRE = meta.genre
+  if (meta.date) tagMap.DATE = meta.date
+  if (meta.trackNumber) tagMap.TRACKNUMBER = String(meta.trackNumber)
+  if (meta.trackTotal) tagMap.TRACKTOTAL = String(meta.trackTotal)
+  if (meta.discNumber) tagMap.DISCNUMBER = String(meta.discNumber)
+  if (meta.discTotal) tagMap.DISCTOTAL = String(meta.discTotal)
+  if (meta.composer) tagMap.COMPOSER = meta.composer
+  if (meta.lyricist) tagMap.LYRICIST = meta.lyricist
+  if (meta.language) tagMap.LANGUAGE = meta.language
+  if (meta.isrc) tagMap.ISRC = meta.isrc
+  if (meta.bpm) tagMap.BPM = String(meta.bpm)
+  if (meta.compilation !== null && meta.compilation !== undefined) tagMap.COMPILATION = String(meta.compilation)
+  if (meta.publisher) tagMap.PUBLISHER = meta.publisher
+  if (meta.copyright) tagMap.COPYRIGHT = meta.copyright
+  if (meta.comment) tagMap.COMMENT = meta.comment
+  if (meta.tags) tagMap.TAGS = meta.tags
   if (meta.lyric) tagMap.LYRICS = meta.lyric
   await writeFlacTags(
     {
