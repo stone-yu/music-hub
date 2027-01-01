@@ -16,7 +16,7 @@ import { createSession, destroySession, SESSION_COOKIE } from '../src/core/auth/
 import { config } from '../src/core/config.js'
 import { createLocalTrackIndex } from '../src/core/db/local-track-index.js'
 import { NavidromeClient } from '../src/core/navidrome/client.js'
-import { LocalTrackService, mappedTrackPath, runLocalMedia, type LocalTrackDependencies } from '../src/core/scrape/local-track.js'
+import { LocalTrackError, LocalTrackService, mappedTrackPath, runLocalMedia, type LocalTrackDependencies } from '../src/core/scrape/local-track.js'
 import { registerAuthGuard } from '../src/routes/auth.js'
 import { localTrackRoutes } from '../src/routes/local-track.js'
 
@@ -1129,5 +1129,41 @@ for (const format of ['mp3', 'flac']) {
     assert.equal(cleared.trackTotal, null)
     assert.equal(cleared.trackNumber, 1)
     assert.equal(cleared.compilation, null)
+  })
+
+  test('MP3 edits fall back to safe ID3 rewrite when ffmpeg remux fails', media, async t => {
+    const f = fixture(t)
+    f.generate()
+    const cover = coverImage(f.dataRoot, 'jpg')
+    let failed = false
+    const setup: LocalTrackDependencies = {
+      ...f.setup,
+      runMedia: async (tool, args, fds) => {
+        if (tool === 'ffmpeg' && args.includes('-map_metadata') && !failed) {
+          failed = true
+          throw new LocalTrackError(422, 'remux_failed', '无法生成仅修改标签的音频文件，未修改原件。')
+        }
+        return runLocalMedia(tool, args, fds)
+      },
+    }
+    const service = new LocalTrackService(setup)
+    const before = await service.read('song-1')
+    assert.equal(before.lyrics, 'Original lyrics')
+    await service.update('song-1', {
+      fingerprint: before.fingerprint,
+      tags: { title: 'Fallback Title', artist: 'Fallback Artist', genre: '流行', tags: '通勤必听;流行' },
+      cover,
+    })
+    assert.equal(failed, true)
+    const freshService = new LocalTrackService(f.setup)
+    const fresh = await freshService.read('song-1')
+    assert.equal(fresh.title, 'Fallback Title')
+    assert.equal(fresh.artist, 'Fallback Artist')
+    assert.equal(fresh.genre, '流行')
+    assert.equal(fresh.tags, '通勤必听;流行')
+    assert.equal(fresh.lyrics, 'Original lyrics')
+    assert.equal(fresh.hasArtwork, true)
+    assert.equal(fresh.editable, true)
+    assert.equal((await freshService.readCover('song-1')).mimeType, 'image/jpeg')
   })
 }

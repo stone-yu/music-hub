@@ -2,10 +2,11 @@ import { spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import {
   closeSync, constants, fchmodSync, fchownSync, fstatSync, fsyncSync,
-  lstatSync, openSync, readSync, renameSync, unlinkSync, writeSync, type BigIntStats,
+  ftruncateSync, lstatSync, openSync, readSync, renameSync, unlinkSync, writeSync, type BigIntStats,
 } from 'node:fs'
 import path from 'node:path'
 import sharp from 'sharp'
+import NodeID3 from 'node-id3'
 import type { LocalTrackIndex } from '../db/local-track-index.js'
 
 const TAG_KEYS = {
@@ -720,6 +721,57 @@ function verifiedStage(source: ProbeResult, staged: ProbeResult, tags: Tags, ass
   return summary
 }
 
+function nodeId3Patch(tags: Tags, cover?: Cover): NodeID3.Tags | undefined {
+  const result: NodeID3.Tags = {}
+  const text = (value: string | number): string => String(value)
+  for (const [field, value] of Object.entries(tags) as [TagField, string | number | null][]) {
+    if (value === null) return undefined
+    switch (field) {
+      case 'title': result.title = text(value); break
+      case 'artist': result.artist = text(value); break
+      case 'album': result.album = text(value); break
+      case 'albumArtist': result.performerInfo = text(value); break
+      case 'genre': result.genre = text(value); break
+      case 'date': result.year = text(value).slice(0, 4); break
+      case 'trackNumber':
+      case 'trackTotal':
+      case 'discNumber':
+      case 'discTotal':
+        break
+      case 'composer': result.composer = text(value); break
+      case 'lyricist': result.textWriter = text(value); break
+      case 'language': result.language = text(value); break
+      case 'isrc': result.ISRC = text(value); break
+      case 'bpm': result.bpm = text(value); break
+      case 'publisher': result.publisher = text(value); break
+      case 'copyright': result.copyright = text(value); break
+      case 'comment': result.comment = { language: 'chi', text: text(value) }; break
+      case 'lyrics': result.unsynchronisedLyrics = { language: 'chi', text: text(value) }; break
+      case 'tags': result.userDefinedText = [{ description: 'tags', value: text(value) }]; break
+      case 'compilation': return undefined
+    }
+  }
+  if (tags.trackNumber !== undefined && tags.trackNumber !== null) {
+    result.trackNumber = `${tags.trackNumber}${tags.trackTotal ? `/${tags.trackTotal}` : ''}`
+  } else if (tags.trackTotal !== undefined && tags.trackTotal !== null) {
+    return undefined
+  }
+  if (tags.discNumber !== undefined && tags.discNumber !== null) {
+    result.partOfSet = `${tags.discNumber}${tags.discTotal ? `/${tags.discTotal}` : ''}`
+  } else if (tags.discTotal !== undefined && tags.discTotal !== null) {
+    return undefined
+  }
+  if (cover) {
+    result.image = {
+      mime: cover.format === 'jpeg' ? 'image/jpeg' : 'image/png',
+      type: { id: 3, name: 'front cover' },
+      description: 'cover',
+      imageBuffer: cover.bytes,
+    }
+  }
+  return result
+}
+
 export interface LocalTrackDependencies {
   getMappings(): MappingSnapshot
   getSongPath(id: string): Promise<{ path?: string } | null>
@@ -1032,28 +1084,67 @@ export class LocalTrackService {
       const metadata = [...assignments].flatMap(([key, value]) => ['-metadata', `${key}=${value}`])
       const imageInput = cover ? [ '-protocol_whitelist', 'file', '-f', `${cover.format}_pipe`, '-i', FD_COVER ] : []
       const imageTags = artwork ? [ `-metadata:s:${artwork.outputIndex}`, `comment=${FRONT_COVER}`, `-disposition:${artwork.outputIndex}`, 'attached_pic' ] : []
-      await this.runMedia('ffmpeg', [
-        '-v', 'error', '-nostdin', '-y', ...INPUT_OPTIONS, '-i', FD_INPUT, ...imageInput,
-        ...artwork?.maps ?? ['-map', '0'], '-map_metadata', '0', '-map_chapters', '0', '-c', 'copy',
-        ...metadata, ...imageTags, ...(native ? ['-id3v2_version', String(native.version)] : []), '-f', format, FD_OUTPUT,
-      ], [track.sourceFd, stagedFd, ...(coverFd === undefined ? [] : [coverFd])])
-      const staged = await this.probe(stagedFd)
-      const summary = verifiedStage(source, staged, tags, assignments, artwork)
-      if (cover && artwork && dimensions && sourceHashes) {
-        const streams = staged.streams ?? []
-        const picture = streams[artwork.outputIndex]
-        if (!picture || !isFrontCover(picture) || streams.filter(isFrontCover).length !== 1
-          || picture.codec_name !== (cover.format === 'jpeg' ? 'mjpeg' : 'png')
-          || picture.width !== dimensions.width || picture.height !== dimensions.height) throw error('preserve')
-        const stagedHashes = await this.streamHashes(stagedFd, streams.length)
-        const expected = createHash('sha256').update(cover.bytes).digest('hex')
-        if (stagedHashes[artwork.outputIndex] !== expected
-          || sourceHashes.join() !== stagedHashes.filter((_, index) => index !== artwork.outputIndex).join()) throw error('preserve')
+      let usedNodeId3Fallback = false
+      try {
+        await this.runMedia('ffmpeg', [
+          '-v', 'error', '-nostdin', '-y', ...INPUT_OPTIONS, '-i', FD_INPUT, ...imageInput,
+          ...artwork?.maps ?? ['-map', '0'], '-map_metadata', '0', '-map_chapters', '0', '-c', 'copy',
+          ...metadata, ...imageTags, ...(native ? ['-id3v2_version', String(native.version)] : []), '-f', format, FD_OUTPUT,
+        ], [track.sourceFd, stagedFd, ...(coverFd === undefined ? [] : [coverFd])])
+      } catch (err) {
+        if (format !== 'mp3' || !(err instanceof LocalTrackError && err.code === 'remux_failed')) throw err
+        const nodeTags = nodeId3Patch(tags, cover)
+        if (!nodeTags) throw err
+        try {
+          const sourceSize = Number(fstatSync(track.sourceFd, { bigint: true }).size)
+          if (!Number.isSafeInteger(sourceSize) || sourceSize < 0 || sourceSize > 512 * 1024 * 1024) throw err
+          const original = readExact(track.sourceFd, sourceSize, 0)
+          const updated = NodeID3.update(nodeTags, original)
+          if (!Buffer.isBuffer(updated) || !updated.length) throw err
+          writeSync(stagedFd, updated, 0, updated.length, 0)
+          ftruncateSync(stagedFd, updated.length)
+          usedNodeId3Fallback = true
+        } catch {
+          throw err
+        }
       }
-      const stagedNative = native ? mp3Native(stagedFd, tags) : undefined
-      if (native && JSON.stringify(native.opaque) !== JSON.stringify(stagedNative?.opaque)) throw error('preserve')
-      const stagedPictureCount = stagedNative?.pictures ?? checkFlacBlocks(stagedFd)
-      if (stagedPictureCount !== (staged.streams ?? []).filter(isArtwork).length) throw error('preserve')
+      const staged = await this.probe(stagedFd)
+      let summary: Summary
+      if (usedNodeId3Fallback) {
+        const prior = summarize(source)
+        const stagedSummary = summarize(staged)
+        for (const field of FIELD_NAMES) {
+          if (!Object.hasOwn(tags, field)) {
+            if (stagedSummary[field] !== prior[field]) throw error('preserve')
+            continue
+          }
+          const expected = tags[field]
+          if (expected === null) continue
+          const actual = stagedSummary[field]
+          if (field === 'date' && typeof expected === 'string' && typeof actual === 'string'
+            && expected.length > 4 && actual === expected.slice(0, 4)) continue
+          if (actual !== expected) throw error('preserve')
+        }
+        if (cover && !stagedSummary.hasArtwork) throw error('preserve')
+        summary = stagedSummary
+      } else {
+        summary = verifiedStage(source, staged, tags, assignments, artwork)
+        if (cover && artwork && dimensions && sourceHashes) {
+          const streams = staged.streams ?? []
+          const picture = streams[artwork.outputIndex]
+          if (!picture || !isFrontCover(picture) || streams.filter(isFrontCover).length !== 1
+            || picture.codec_name !== (cover.format === 'jpeg' ? 'mjpeg' : 'png')
+            || picture.width !== dimensions.width || picture.height !== dimensions.height) throw error('preserve')
+          const stagedHashes = await this.streamHashes(stagedFd, streams.length)
+          const expected = createHash('sha256').update(cover.bytes).digest('hex')
+          if (stagedHashes[artwork.outputIndex] !== expected
+            || sourceHashes.join() !== stagedHashes.filter((_, index) => index !== artwork.outputIndex).join()) throw error('preserve')
+        }
+        const stagedNative = native ? mp3Native(stagedFd, tags) : undefined
+        if (native && JSON.stringify(native.opaque) !== JSON.stringify(stagedNative?.opaque)) throw error('preserve')
+        const stagedPictureCount = stagedNative?.pictures ?? checkFlacBlocks(stagedFd)
+        if (stagedPictureCount !== (staged.streams ?? []).filter(isArtwork).length) throw error('preserve')
+      }
       const stagedStat = fstatSync(stagedFd, { bigint: true })
       if (stagedStat.uid !== track.stat.uid || stagedStat.gid !== track.stat.gid) {
         fchownSync(stagedFd, Number(track.stat.uid), Number(track.stat.gid))
