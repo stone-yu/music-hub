@@ -26,7 +26,7 @@ export class MusicScraperError extends Error {
 
 type Mapping = { remoteDir: string; localDir: string }
 type MappingSnapshot = { mappings: readonly Mapping[]; revision?: string }
-type LocalTracks = Pick<LocalTrackService, 'readByPath' | 'updateByPath'>
+type LocalTracks = Pick<LocalTrackService, 'readByPath' | 'updateByPath' | 'readCoverByPath'>
 type CandidateLookup = ReturnType<typeof createTrackCandidateLookup>
 type PreparedCover = { status: 200; jpeg: Buffer } | { status: number; error: string }
 type CandidateSong = {
@@ -480,6 +480,14 @@ export function createMusicScraperService(deps: MusicScraperDependencies) {
     }
   }
 
+  async function resolveFileQuery(query: { root?: unknown; path?: unknown }) {
+    const mapping = selectMapping(query.root)
+    const relative = normalizeRelative(query.path)
+    if (!isAudioFileName(relative)) throw new MusicScraperError(400, '只能查看音频文件')
+    await ensureInsideRoot(mapping.localDir, relative, 'file')
+    return { relative, remotePath: remotePathFor(mapping.remoteDir, relative) }
+  }
+
   async function runJob(job: InternalJob, mapping: Mapping, files: string[], directories: string[]): Promise<void> {
     job.status = 'running'
     try {
@@ -550,6 +558,30 @@ export function createMusicScraperService(deps: MusicScraperDependencies) {
         directories,
         files,
         audioCount: await countAudioFiles(directory, maxFiles),
+      }
+    },
+
+    async fileInfo(query: { root?: unknown; path?: unknown } = {}): Promise<LocalTrackMetadata> {
+      const selected = await resolveFileQuery(query)
+      try {
+        return await deps.localTracks.readByPath({ path: selected.remotePath })
+      } catch (error) {
+        if (error instanceof MusicScraperError) throw error
+        const status = typeof (error as { statusCode?: unknown }).statusCode === 'number'
+          ? (error as { statusCode: number }).statusCode : 500
+        throw new MusicScraperError(status, errorMessage(error))
+      }
+    },
+
+    async fileCover(query: { root?: unknown; path?: unknown } = {}) {
+      const selected = await resolveFileQuery(query)
+      try {
+        return await deps.localTracks.readCoverByPath({ path: selected.remotePath })
+      } catch (error) {
+        if (error instanceof MusicScraperError) throw error
+        const status = typeof (error as { statusCode?: unknown }).statusCode === 'number'
+          ? (error as { statusCode: number }).statusCode : 500
+        throw new MusicScraperError(status, errorMessage(error))
       }
     },
 

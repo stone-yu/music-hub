@@ -40,6 +40,7 @@ function fakeDeps(root: string, library: string, overrides: Record<string, unkno
     getMappings: () => ({ mappings: [{ remoteDir: '/music', localDir: library }], revision: 'r1' }),
     localTracks: {
       async readByPath(body: { path: string }) { return metadata(body.path) },
+      async readCoverByPath() { return { mimeType: 'image/jpeg', bytes: Buffer.from([0xff, 0xd8, 0xff, 0xd9]) } },
       async updateByPath(body: Record<string, unknown>) {
         updates.push(body)
         const tags = body.tags as Record<string, unknown> | undefined
@@ -116,6 +117,21 @@ test('music scraper exposes clear error when no library mapping is configured', 
   } as never)
   await assert.rejects(async () => service.browse({}), (error: unknown) =>
     error instanceof MusicScraperError && error.statusCode === 409 && /目录映射/.test(error.message))
+})
+
+test('music scraper reads current file info and cover by mapping and relative path', async (t) => {
+  const f = fixture()
+  t.after(f.cleanup)
+  const { deps } = fakeDeps(f.root, f.library)
+  const service = createMusicScraperService(deps as never)
+  const info = await service.fileInfo({ root: '/music', path: 'Artist/Album/song.mp3' })
+  assert.equal(info.title, '夜曲')
+  assert.equal(info.format, 'mp3')
+  const cover = await service.fileCover({ root: '/music', path: 'Artist/Album/song.mp3' })
+  assert.equal(cover.mimeType, 'image/jpeg')
+  assert.deepEqual([...cover.bytes], [0xff, 0xd8, 0xff, 0xd9])
+  await assert.rejects(async () => service.fileInfo({ root: '/music', path: 'Artist/Album/cover.txt' }), /只能查看音频文件/)
+  await assert.rejects(async () => service.fileInfo({ root: '/music', path: '../secret.mp3' }), /路径格式无效/)
 })
 
 test('music scraper auto-matches candidates and writes selected fields, cover and lyrics', async (t) => {

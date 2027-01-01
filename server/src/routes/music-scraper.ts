@@ -71,6 +71,25 @@ export async function musicScraperRoutes(app: FastifyInstance, options: MusicScr
     }
   })
 
+  app.post<{ Body: { root?: unknown; path?: unknown } }>('/api/v1/music-scraper/file-info', { bodyLimit: 4096 }, async (req, reply) => {
+    if (!allowBrowser(req, reply)) return
+    try {
+      return await service.fileInfo(req.body ?? {})
+    } catch (error) {
+      return sendError(reply, error)
+    }
+  })
+
+  app.get<{ Querystring: { root?: string; path?: string } }>('/api/v1/music-scraper/cover', async (req, reply) => {
+    if (!allowBrowser(req, reply)) return
+    try {
+      const cover = await service.fileCover(req.query ?? {})
+      return reply.type(cover.mimeType).header('X-Content-Type-Options', 'nosniff').send(cover.bytes)
+    } catch (error) {
+      return sendError(reply, error)
+    }
+  })
+
   app.get<{ Params: { id: string } }>('/api/v1/music-scraper/jobs/:id', async (req, reply) => {
     if (!allowBrowser(req, reply)) return
     try {

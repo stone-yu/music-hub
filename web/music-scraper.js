@@ -60,6 +60,112 @@
   }
   const statusLabel = status => ({ updated: '已更新', skipped: '已跳过', failed: '失败' }[status] || status)
   const fieldLabels = keys => keys.map(key => FIELD_LABELS.get(key) || key).join('、') || '—'
+  const displayValue = value => value === 0 ? '0' : value === null || value === undefined || value === '' ? '—' : String(value)
+  const formatDuration = seconds => {
+    const total = Math.max(0, Math.floor(Number(seconds) || 0))
+    return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`
+  }
+  let infoSeq = 0
+
+  function element(tag, text, className) {
+    const node = document.createElement(tag)
+    if (text !== undefined && text !== null) node.textContent = text
+    if (className) node.className = className
+    return node
+  }
+
+  function infoRows(entries) {
+    const list = element('dl', null, 'scraper-info-grid')
+    for (const [label, value] of entries) {
+      const row = element('div', null, 'scraper-info-row')
+      row.append(element('dt', label), element('dd', value))
+      list.append(row)
+    }
+    return list
+  }
+
+  function renderFileInfo(info, root, pathValue) {
+    const body = $id('scraper-info-body')
+    if (!body) return
+    const title = info.title || String(pathValue || '').split('/').pop() || '歌曲信息'
+    const titleNode = $id('scraper-info-title')
+    if (titleNode) titleNode.textContent = title
+    const pathNode = $id('scraper-info-path')
+    if (pathNode) {
+      pathNode.textContent = [info.localDisplayPath || info.path, info.format ? String(info.format).toUpperCase() : '']
+        .filter(Boolean).join(' · ')
+    }
+    const hero = element('div', null, 'scraper-info-hero')
+    const cover = element('div', null, 'scraper-info-cover')
+    const placeholder = element('span', '无内嵌封面')
+    if (info.hasArtwork) {
+      const image = document.createElement('img')
+      image.alt = `${title} 封面`
+      image.src = `/api/v1/music-scraper/cover?root=${encodeURIComponent(root)}&path=${encodeURIComponent(pathValue)}&v=${encodeURIComponent(info.fingerprint || '')}`
+      image.onerror = () => { image.remove(); placeholder.hidden = false }
+      placeholder.hidden = true
+      cover.append(image, placeholder)
+    } else {
+      cover.append(placeholder)
+    }
+    const summary = element('div', null, 'scraper-info-summary')
+    summary.append(
+      element('strong', title),
+      element('span', `格式：${String(info.format || '未知').toUpperCase()} · ${fmtSize(info.size)}`),
+      element('span', info.editable ? '可写回（MP3 / FLAC）' : '只读 / 不支持安全写回'),
+    )
+    hero.append(cover, summary)
+    const fileSection = element('section', null, 'scraper-info-section')
+    fileSection.append(element('h3', '文件信息'), infoRows([
+      ['文件名', info.fileName || String(pathValue || '').split('/').pop() || '—'],
+      ['位置', info.localDisplayPath || info.path || '—'],
+      ['大小', fmtSize(info.size)],
+      ['时长', formatDuration(info.duration)],
+      ['码率', info.bitRate ? `${Math.round(info.bitRate)} kbps` : '—'],
+      ['采样率', info.sampleRate ? `${Number(info.sampleRate) / 1000} kHz` : '—'],
+      ['声道', displayValue(info.channels)],
+      ['位深', info.bitDepth ? `${info.bitDepth} bit` : '—'],
+      ['可写回', info.editable ? '是（仅 MP3 / FLAC 安全写回）' : '否'],
+    ]))
+    const tagSection = element('section', null, 'scraper-info-section')
+    tagSection.append(
+      element('h3', '当前标签'),
+      infoRows(FIELDS.filter(field => field.key !== 'cover' && field.key !== 'lyrics')
+        .map(field => [field.label, displayValue(info[field.key])])),
+    )
+    const lyricsSection = element('section', null, 'scraper-info-section')
+    lyricsSection.append(element('h3', '当前歌词'))
+    const lyrics = typeof info.lyrics === 'string' && info.lyrics.trim() ? info.lyrics : ''
+    if (lyrics) lyricsSection.append(element('pre', lyrics, 'scraper-info-lyrics'))
+    else lyricsSection.append(element('p', '无内嵌歌词', 'scraper-info-notice'))
+    body.replaceChildren(hero, fileSection, tagSection, lyricsSection)
+  }
+
+  async function openFileInfo(root, pathValue, fallbackName) {
+    const dialog = $id('scraper-info')
+    const body = $id('scraper-info-body')
+    if (!dialog || !body) return
+    const seq = ++infoSeq
+    const titleNode = $id('scraper-info-title')
+    if (titleNode) titleNode.textContent = fallbackName || String(pathValue || '').split('/').pop() || '歌曲信息'
+    const pathNode = $id('scraper-info-path')
+    if (pathNode) pathNode.textContent = pathValue || ''
+    body.replaceChildren(element('p', '正在读取当前歌曲信息…', 'scraper-info-notice'))
+    if (!dialog.open) dialog.showModal()
+    try {
+      const info = await fetchJSON('/api/v1/music-scraper/file-info', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ root, path: pathValue }),
+        cache: 'no-store',
+      })
+      if (seq !== infoSeq || !dialog.open) return
+      renderFileInfo(info, root, pathValue)
+    } catch (error) {
+      if (seq !== infoSeq || !dialog.open) return
+      body.replaceChildren(element('p', `无法读取歌曲信息：${error.message || '未知错误'}`, 'scraper-info-notice err'))
+    }
+  }
 
   function buildShell() {
     host.innerHTML = `
@@ -286,7 +392,12 @@
       const meta = document.createElement('span')
       meta.className = 'scraper-row-meta'
       meta.textContent = `${fmtSize(file.size)}${file.writable ? '' : ' · 只读'}`
-      row.append(checkbox, name, format, meta)
+      const infoButton = element('button', '信息', 'scraper-info-btn')
+      infoButton.type = 'button'
+      infoButton.title = '查看当前歌曲信息'
+      infoButton.setAttribute('aria-label', `查看 ${file.name} 的信息`)
+      infoButton.onclick = () => { void openFileInfo(state.root, file.path, file.name) }
+      row.append(checkbox, name, format, meta, infoButton)
       nodes.push(row)
     }
     list.replaceChildren(...nodes)
@@ -437,7 +548,12 @@
       const name = document.createElement('strong')
       name.textContent = item.fileName || item.path || '未命名'
       name.title = item.path || ''
-      head.append(badge, name)
+      const infoButton = element('button', '信息', 'scraper-info-btn')
+      infoButton.type = 'button'
+      infoButton.title = '查看当前歌曲信息'
+      infoButton.setAttribute('aria-label', `查看 ${item.fileName || item.path} 的信息`)
+      infoButton.onclick = () => { void openFileInfo(job.root || state.root, item.path, item.fileName) }
+      head.append(badge, name, infoButton)
       card.append(head)
       if (item.matched) {
         const matched = document.createElement('p')
@@ -562,6 +678,8 @@
       updateStartButton()
     })
     $id('scraper-start')?.addEventListener('click', () => { void startJob() })
+    $id('scraper-info-close')?.addEventListener('click', () => { $id('scraper-info')?.close() })
+    $id('scraper-info')?.addEventListener('close', () => { infoSeq++ })
     updateStartButton()
   }
 

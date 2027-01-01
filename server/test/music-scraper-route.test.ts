@@ -38,6 +38,14 @@ test('music scraper routes browse, create and poll a batch job', async (t) => {
       if (id === 'missing') return undefined
       return job
     },
+    async fileInfo(query: { root?: string; path?: string }) {
+      calls.push({ method: 'fileInfo', value: query })
+      return { title: 'Fixture song', artist: 'Fixture artist', fileName: 'song.mp3', path: 'Artist/song.mp3', format: 'mp3', editable: true }
+    },
+    async fileCover(query: { root?: string; path?: string }) {
+      calls.push({ method: 'fileCover', value: query })
+      return { mimeType: 'image/jpeg', bytes: Buffer.from([0xff, 0xd8, 0xff, 0xd9]) }
+    },
   }
   const app = Fastify()
   t.after(() => app.close())
@@ -60,7 +68,18 @@ test('music scraper routes browse, create and poll a batch job', async (t) => {
   assert.equal(poll.statusCode, 200)
   assert.equal(poll.json().results[0].applied.length, 2)
   assert.equal((await app.inject({ url: '/api/v1/music-scraper/jobs/missing' })).statusCode, 404)
-  assert.deepEqual(calls.map(call => call.method), ['browse', 'createJob', 'getJob', 'getJob'])
+  const info = await app.inject({
+    method: 'POST', url: '/api/v1/music-scraper/file-info',
+    payload: { root: '/music', path: 'Artist/song.mp3' },
+  })
+  assert.equal(info.statusCode, 200)
+  assert.equal(info.json().title, 'Fixture song')
+  const cover = await app.inject({ url: '/api/v1/music-scraper/cover?root=/music&path=Artist%2Fsong.mp3' })
+  assert.equal(cover.statusCode, 200)
+  assert.equal(cover.headers['content-type'], 'image/jpeg')
+  assert.equal(cover.headers['x-content-type-options'], 'nosniff')
+  assert.deepEqual([...cover.rawPayload], [0xff, 0xd8, 0xff, 0xd9])
+  assert.deepEqual(calls.map(call => call.method), ['browse', 'createJob', 'getJob', 'getJob', 'fileInfo', 'fileCover'])
 })
 
 test('music scraper routes surface validation errors and reject invalid service IDs', async (t) => {

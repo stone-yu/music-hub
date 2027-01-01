@@ -11,7 +11,7 @@
   <link rel="stylesheet" href="/now-playing.css?v=1" />
   <link rel="stylesheet" href="/home-search.css?v=5" />
   <link rel="stylesheet" href="/speaker-log.css?v=3" />
-  <link rel="stylesheet" href="/music-scraper.css?v=1" />
+  <link rel="stylesheet" href="/music-scraper.css?v=2" />
 </head>
 <body>
   <aside class="sidebar" id="sidebar"><div class="sidebar-branding"><div class="island-mark" aria-hidden="true"><svg viewBox="0 0 28 20" fill="currentColor"><path d="M2 15c1-5 7-11 10-11 4 0 5 4 8 4 3 0 6 4 6 7 0 1-1 1-2 1H4c-1 0-2 0-2-1z"/><path d="M7 14q3-3 7-1t7 0" fill="none" stroke="var(--ink)" stroke-width="1.2" stroke-linecap="round"/></svg></div><strong>MusicHub</strong></div><nav class="section-switcher" aria-label="主分类">
@@ -501,6 +501,17 @@
       <section class="work-pane" aria-labelledby="work-candidate-title"><header class="work-pane-title"><span>02</span><h3 id="work-candidate-title">匹配候选</h3></header><div id="track-workspace-candidates"></div></section>
     </div>
   </dialog>
+  <dialog id="scraper-info" class="scraper-info-dialog" aria-labelledby="scraper-info-title">
+    <header class="scraper-info-head">
+      <div>
+        <p>歌曲信息</p>
+        <h2 id="scraper-info-title"></h2>
+        <span id="scraper-info-path" class="hint"></span>
+      </div>
+      <button type="button" id="scraper-info-close" class="back-btn" aria-label="关闭歌曲信息">×</button>
+    </header>
+    <div id="scraper-info-body" class="scraper-info-body"></div>
+  </dialog>
   <dialog id="speaker-dialog" aria-labelledby="speaker-heading">
     <div class="hub-tools"><h2 id="speaker-heading">小爱音箱</h2><button id="speaker-close" aria-label="关闭音箱面板">关闭</button></div>
     <div id="speaker-panel">
@@ -547,7 +558,7 @@
     </details>
     </div>
   </dialog>
-  <script src="/music-scraper.js?v=1"></script>
+  <script src="/music-scraper.js?v=2"></script>
   <script src="/app.js?v=studio-31"></script>
   <script src="/home-search.js?v=5"></script>
   <script src="/speaker-log.js?v=4"></script>
