@@ -5,7 +5,7 @@ import { readScrapeTargetSnapshot } from '../scrape/targets.js'
 import { sourceEngine } from '../source-engine/index.js'
 
 // These are existing provider artwork hosts, not a server-side image proxy.
-const ART_HOSTS = /^(?:(?:p\d+(?:-[a-z0-9-]+)?|s\d+)\.music\.126\.net|y\.gtimg\.cn|img\d*\.kuwo\.cn|imge?\.kugou\.com|imgessl\.kugou\.com|d\.musicapp\.migu\.cn)$/i
+const ART_HOSTS = /^(?:(?:p\d+(?:-[a-z0-9-]+)?|s\d+)\.music\.126\.net|y\.gtimg\.cn|qpic\.y\.qq\.com|music-file\.y\.qq\.com|img\d*\.kuwo\.cn|imge?\.kugou\.com|imgessl\.kugou\.com|d\.musicapp\.migu\.cn)$/i
 
 export function taskImageUrl(value: unknown): string | null {
   if (typeof value !== 'string' || !/^https?:\/\//i.test(value) || /[\s\\]/u.test(value)) return null

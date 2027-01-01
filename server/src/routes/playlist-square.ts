@@ -1,6 +1,6 @@
 /**
  * 歌单广场路由
- *   GET  /api/v1/square/hot?platform=           广场预设热门关键词歌单（不指定平台则全平台）
+ *   GET  /api/v1/square/hot?platform=           各平台真实歌单广场（QQ/网易云/酷狗；不指定则聚合）
  *   GET  /api/v1/square/search?keyword=&platforms=   按关键词搜歌单
  *   GET  /api/v1/square/resolve?url=            解析分享 URL → 歌单详情（含歌曲列表，可直接下载）
  */

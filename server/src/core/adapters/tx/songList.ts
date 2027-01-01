@@ -33,6 +33,23 @@ interface TxDetailSong {
   mid: string
 }
 
+interface TxDissInfoResponse {
+  req_0?: {
+    code?: number
+    data?: {
+      songlist?: TxDetailSong[]
+      dirinfo?: {
+        title?: string
+        picurl?: string
+        desc?: string
+        listennum?: number
+        songnum?: number
+        creator?: { nick?: string }
+      }
+    }
+  }
+}
+
 function filterListDetail(rawList: TxDetailSong[]): MusicInfo[] {
   return rawList.map((item) => {
     const types: MusicQualityType[] = []
@@ -89,19 +106,42 @@ export default {
   },
 
   async getListDetail(id: string): Promise<SongListDetailResult> {
-    const url = `https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg?type=1&json=1&utf8=1&onlysong=0&new_format=1&disstid=${id}&loginUin=0&hostUin=0&format=json&inCharset=utf8&outCharset=utf-8&notice=0&platform=yqq.json&needNewCode=0`
-    const { body } = await httpFetch<{ code: number; cdlist: Array<{ songlist: TxDetailSong[]; dissname: string; logo: string; desc: string; nickname: string; visitnum: number }> }>(url, {
-      headers: { Origin: 'https://y.qq.com', Referer: `https://y.qq.com/n/yqq/playsquare/${id}.html` },
+    const numericId = Number(id)
+    const payload = {
+      comm: { ct: 24, cv: 4747474 },
+      req_0: {
+        module: 'music.srfDissInfo.aiDissInfo',
+        method: 'uniform_get_Dissinfo',
+        param: {
+          disstid: Number.isFinite(numericId) ? numericId : id,
+          enchost: 0,
+          album: 1,
+          song_begin: 0,
+          song_num: 1000,
+        },
+      },
+    }
+    const url = `https://u.y.qq.com/cgi-bin/musicu.fcg?data=${encodeURIComponent(JSON.stringify(payload))}`
+    const { body } = await httpFetch<TxDissInfoResponse>(url, {
+      headers: { 'User-Agent': 'Mozilla/5.0', Referer: 'https://y.qq.com/' },
     }).promise
-    if (body.code !== 0) throw new Error('获取QQ音乐歌单详情失败')
-    const cdlist = body.cdlist[0]!
+    const data = body.req_0?.data
+    if (body.req_0?.code !== 0 || !data) throw new Error('获取QQ音乐歌单详情失败')
+    const list = filterListDetail(data.songlist ?? [])
+    const info = data.dirinfo ?? {}
     return {
-      list: filterListDetail(cdlist.songlist ?? []),
+      list,
       page: 1,
-      limit: (cdlist.songlist?.length ?? 0) + 1,
-      total: cdlist.songlist?.length ?? 0,
+      limit: list.length || 1,
+      total: info.songnum ?? list.length,
       source: 'tx',
-      info: { name: cdlist.dissname, img: cdlist.logo, desc: decodeName(cdlist.desc).replace(/<br>/g, '\n'), author: cdlist.nickname, play_count: formatPlayCount(cdlist.visitnum) },
+      info: {
+        name: info.title,
+        img: info.picurl,
+        desc: decodeName(info.desc ?? '').replace(/<br>/g, '\n'),
+        author: decodeName(info.creator?.nick ?? ''),
+        play_count: formatPlayCount(info.listennum),
+      },
     }
   },
 }

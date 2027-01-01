@@ -990,7 +990,7 @@ function playlistCardHtml(p) {
       <button type="button" class="pl-play-btn" aria-label="播放歌单">▶</button>
     </div>
     <div class="pl-name">${escapeHtml(p.name)}</div>
-    ${p.hideCount ? '' : `<div class="pl-meta">${p.count || 0} 首歌曲</div>`}
+    ${p.hideCount ? '' : `<div class="pl-meta">${escapeHtml(p.playCount || `${p.count || 0} 首歌曲`)}</div>`}
     ${p.desc ? `<div class="pl-desc">${escapeHtml(p.desc)}</div>` : ''}
   </div>`
 }
@@ -1077,6 +1077,7 @@ function renderPlaylistGrid(groups) {
   const parts = groups.map((g) => {
     const cards = (g.items || []).map((p) => playlistCardHtml({
       id: p.id, name: p.name, cover: p.img, count: p.total, desc: p.desc,
+      playCount: p.play_count ? String(p.play_count) : '',
       playKind: 'net', coverPh: '🎶', dataSrc: p.source,
     })).join('')
     return `<h3 class="platform-group" style="border-left:3px solid var(--accent);padding-left:6px;font-size:14px;color:#555;margin:12px 0 8px">${escapeHtml(g.keyword)}</h3><div class="pl-grid">${cards}</div>`

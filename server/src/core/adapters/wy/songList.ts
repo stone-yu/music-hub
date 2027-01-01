@@ -10,7 +10,7 @@ import {
   formatPlayTime, sizeFormate, formatPlayCount, dateFormat,
   type MusicInfo, type MusicQualityType, type SongListItem, type SongListSearchResult, type SongListDetailResult,
 } from '../common.js'
-import { eapi, linuxapi, weapi } from './crypto.js'
+import { eapi, weapi } from './crypto.js'
 
 const LIMIT_LIST = 30
 const LIMIT_SONG = 100000
@@ -44,6 +44,22 @@ async function getSongDetail(ids: number[]): Promise<{ songs: WyTrack[]; privile
     },
   ).promise
   if (statusCode !== 200 || body.code !== SUCCESS) throw new Error('获取网易云歌曲详情失败')
+  return { songs: body.songs ?? [], privileges: body.privileges ?? [] }
+}
+
+/** 使用公开 v3 歌曲详情按 ID 批量取歌曲与权限，每批 100 首。 */
+async function fetchSongDetailBatch(ids: number[]): Promise<{ songs: WyTrack[]; privileges: WyPrivilege[] }> {
+  const c = encodeURIComponent(JSON.stringify(ids.map((id) => ({ id }))))
+  const { statusCode, body } = await httpFetch<{ code: number; songs: WyTrack[]; privileges: WyPrivilege[] }>(
+    `https://music.163.com/api/v3/song/detail?c=${c}`,
+    {
+      headers: {
+        'User-Agent': 'Mozilla/5.0',
+        Referer: 'https://music.163.com/',
+      },
+    },
+  ).promise
+  if (statusCode !== 200 || body.code !== 200) throw new Error('获取网易云歌曲详情失败')
   return { songs: body.songs ?? [], privileges: body.privileges ?? [] }
 }
 
@@ -146,52 +162,42 @@ export default {
     if (m) listId = m[1]!
     const { statusCode, body } = await httpFetch<{
       code: number
-      playlist: WyPlaylist & { tracks: WyTrack[]; trackIds: { id: number }[] }
-      privileges: WyPrivilege[]
-    }>('https://music.163.com/api/linux/forward', {
-      method: 'post',
+      playlist?: WyPlaylist & {
+        tracks?: WyTrack[]
+        trackIds?: { id: number }[]
+        creator?: { nickname?: string }
+      }
+    }>(`https://music.163.com/api/v6/playlist/detail?id=${encodeURIComponent(listId)}&n=1000`, {
       headers: {
-        'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/60.0.3112.90 Safari/537.36',
-        Cookie: 'MUSIC_U=',
+        'User-Agent': 'Mozilla/5.0',
+        Referer: 'https://music.163.com/',
       },
-      form: linuxapi({
-        method: 'POST',
-        url: 'https://music.163.com/api/v3/playlist/detail',
-        params: { id: listId, n: LIMIT_SONG, s: 8 },
-      }),
     }).promise
-    if (statusCode !== 200 || body.code !== SUCCESS) throw new Error('获取网易云歌单详情失败')
-    const tracks = body.playlist.tracks ?? []
-    const trackIds = body.playlist.trackIds ?? []
-    let list: MusicInfo[]
-    if (trackIds.length && trackIds.length === (body.privileges ?? []).length) {
-      // tracks 与 privileges 数量一致：直接用
-      list = filterListDetail(tracks, body.privileges ?? [])
-    } else if (trackIds.length > tracks.length) {
-      // 大歌单 tracks 不全：按 trackIds 分批 weapi 补齐（每批 1000）
-      const ids = trackIds.map((t) => t.id)
+    if (statusCode !== 200 || body.code !== SUCCESS || !body.playlist) {
+      throw new Error('获取网易云歌单详情失败')
+    }
+    const playlist = body.playlist
+    const trackIds = (playlist.trackIds ?? []).map((t) => t.id).filter((v) => Number.isFinite(v))
+    const ids = trackIds.length ? trackIds : (playlist.tracks ?? []).map((t) => t.id)
+    let list: MusicInfo[] = []
+    if (ids.length) {
       const batches: number[][] = []
-      for (let i = 0; i < ids.length; i += 1000) batches.push(ids.slice(i, i + 1000))
-      const parts = await Promise.all(batches.map(async (b) => {
-        const { songs, privileges } = await getSongDetail(b)
-        return filterListDetail(songs, privileges)
-      }))
-      list = parts.flat()
-    } else {
-      list = filterListDetail(tracks, body.privileges ?? [])
+      for (let i = 0; i < ids.length; i += 100) batches.push(ids.slice(i, i + 100))
+      const parts = await Promise.all(batches.map(fetchSongDetailBatch))
+      list = parts.flatMap((part) => filterListDetail(part.songs, part.privileges))
     }
     return {
       list,
       page,
       limit: LIMIT_SONG,
-      total: trackIds.length || list.length,
+      total: ids.length || list.length,
       source: 'wy',
       info: {
-        play_count: formatPlayCount(body.playlist.playCount),
-        name: body.playlist.name,
-        img: body.playlist.coverImgUrl,
-        desc: body.playlist.description,
-        author: body.playlist.creator.nickname,
+        play_count: formatPlayCount(playlist.playCount),
+        name: playlist.name,
+        img: playlist.coverImgUrl,
+        desc: playlist.description,
+        author: playlist.creator?.nickname,
       },
     }
   },
