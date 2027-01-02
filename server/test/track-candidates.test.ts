@@ -10,9 +10,10 @@ import kg from '../src/core/adapters/kg/musicSearch.js'
 import tx from '../src/core/adapters/tx/musicSearch.js'
 import wy from '../src/core/adapters/wy/musicSearch.js'
 import { getMgLyric } from '../src/core/adapters/mg/lyric.js'
-import type { CandidateDependencies } from '../src/core/search/candidates.js'
+import { createTrackCandidateLookup, type CandidateDependencies } from '../src/core/search/candidates.js'
 import type { AggregatePlatformResult } from '../src/core/search/index.js'
 import { searchRoutes } from '../src/routes/search.js'
+import { parseTxGenre } from '../src/core/adapters/tx/genre.js'
 
 const SEARCH_URL = '/api/v1/search/candidates'
 const LYRICS_URL = `${SEARCH_URL}/lyrics`
@@ -63,7 +64,7 @@ test('candidate search issues only a receipt; explicit selection looks up that e
 
 test('candidates return only nonempty writable provider tags and preserve explicit compilation false/zero', async t => {
   const supplied = {
-    albumArtist: ' Various Artists ', genre: ' 中文摇滚 ', composer: 'Composer', comment: 'Provider note',
+    albumArtist: ' Various Artists ', genre: ' 中文摇滚 ', tags: '通勤必听;流行', composer: 'Composer', comment: 'Provider note',
     isrc: 'USAAA2400001', lyricist: 'Lyricist', language: '普通话', copyright: '© Fixture', publisher: 'Label',
     bpm: '120', trackTotal: 12, discTotal: '02', compilation: false,
     lyrics: 'Inline lyrics should not leak', songmid: 'internal', duration: 12, _types: { secret: 'private' },
@@ -83,7 +84,7 @@ test('candidates return only nonempty writable provider tags and preserve explic
   const [all, rejected, zero, one] = results[0].list
   assert.deepEqual(all.tags, {
     title: 'Fixture song', artist: 'Fixture artist', album: 'Fixture album', albumArtist: 'Various Artists',
-    genre: '中文摇滚', date: '2024-02-29', trackNumber: 7, discNumber: 2,
+    genre: '中文摇滚', tags: '通勤必听;流行', date: '2024-02-29', trackNumber: 7, discNumber: 2,
     composer: 'Composer', comment: 'Provider note', isrc: 'USAAA2400001', lyricist: 'Lyricist', language: '普通话',
     copyright: '© Fixture', publisher: 'Label', bpm: 120, trackTotal: 12, discTotal: 2, compilation: 0,
   })
@@ -261,6 +262,41 @@ test('QQ candidate mapping carries explicit genre display text and typed release
   assert.equal(Object.hasOwn(candidate, 'albumMid'), false)
   assert.deepEqual(zero.tags, { title: 'Provider title', artist: 'Provider singer', album: 'Provider album', date: '2024-02-29' })
   for (const code of codes) assert.equal(Object.hasOwn(code.tags, 'genre'), false)
+})
+
+test('QQ detail genre parser keeps display labels and rejects codes', () => {
+  const body = (values: unknown[]) => ({
+    songinfo: { data: { info: { genre: { content: values.map(value => ({ value })) } } } },
+  })
+  assert.equal(parseTxGenre(body(['Pop'])), 'Pop')
+  assert.equal(parseTxGenre(body([' Pop ', 'Rock', 'Pop'])), 'Pop、Rock')
+  assert.equal(parseTxGenre(body([34, '34', 'genre_12', null])), null)
+  assert.equal(parseTxGenre({}), null)
+})
+
+test('candidate lookup keeps the provider receipt for non-destructive genre enrichment', async () => {
+  const genreCalls: unknown[][] = []
+  let now = 1_000
+  const lookup = createTrackCandidateLookup({
+    search: async keyword => ({
+      keyword,
+      page: 1,
+      results: [platform('tx', [song('tx', '0039MnYb0qxYhV', { name: '晴天', singer: '周杰伦', albumName: '叶惠美' })])],
+    }),
+    lyric: async () => ({ lyric: '[00:01.00]故事的小黄花' }),
+    genre: async (platformName, track) => {
+      genreCalls.push([platformName, track.songmid])
+      return 'Pop'
+    },
+    now: () => now,
+  })
+  const { candidateId } = (await lookup.search('晴天', 1)).results[0]!.list[0]!
+  assert.ok(candidateId)
+  assert.deepEqual(await lookup.genre(candidateId), { genre: 'Pop' })
+  assert.deepEqual(genreCalls, [['tx', '0039MnYb0qxYhV']])
+  assert.deepEqual(await lookup.lyrics(candidateId), { lyrics: '[00:01.00]故事的小黄花' })
+  now += 5 * 60_000
+  assert.deepEqual(await lookup.genre(candidateId), {})
 })
 
 test('candidate Migu lyrics use only the verified CDN without following redirects or fetching translation', async t => {

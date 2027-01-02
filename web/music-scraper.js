@@ -11,7 +11,7 @@
     { key: 'album', label: '专辑', group: 'content' },
     { key: 'artist', label: '艺人', group: 'content' },
     { key: 'genre', label: '流派', group: 'content' },
-    { key: 'tags', label: '标签', group: 'content', batch: false },
+    { key: 'tags', label: '标签', group: 'content' },
     { key: 'albumArtist', label: '专辑艺人', group: 'tags' },
     { key: 'date', label: '发行日期', group: 'tags' },
     { key: 'trackNumber', label: '曲目号', group: 'tags' },
@@ -46,6 +46,7 @@
     browseSeq: 0,
     loading: false,
     starting: false,
+    customTags: '',
     job: null,
     jobTimer: null,
     error: '',
@@ -319,6 +320,11 @@
             <summary><h3>标签</h3><span class="hint">专辑艺人、日期、曲目、作曲等</span></summary>
             <div id="scraper-fields-tags" class="scraper-field-grid"></div>
           </details>
+          <div class="scraper-custom-tags">
+            <label for="scraper-custom-tags">批量自定义标签（可选）</label>
+            <input id="scraper-custom-tags" type="text" maxlength="4096" placeholder="多个标签用 ; 或 , 分隔，例如：通勤必听;华语;夜晚" autocomplete="off">
+            <p class="hint">填写后会合并写入所选歌曲的「标签」字段，保留原有标签并自动勾选「标签」。</p>
+          </div>
           <div class="scraper-run-row">
             <button type="button" id="scraper-start" class="scraper-primary">开始自动刮削</button>
             <span id="scraper-job-status" class="hint" role="status"></span>
@@ -737,7 +743,10 @@
     if (state.starting || state.job?.status === 'running' || state.loading) return
     if (!state.root) { setJobStatus('请先选择曲库目录', true); return }
     if (selectedCount() === 0) { setJobStatus('请先选择目录或歌曲文件', true); return }
-    if (!state.fields.size) { setJobStatus('请至少选择一项刮削内容', true); return }
+    const customTags = state.customTags.trim()
+    const fields = new Set(state.fields)
+    if (customTags) fields.add('tags')
+    if (!fields.size) { setJobStatus('请至少选择一项刮削内容', true); return }
     state.starting = true
     state.job = null
     setJobStatus('正在创建刮削任务…')
@@ -754,7 +763,8 @@
           root: state.root,
           files: [...state.selectedFiles],
           directories: [...state.selectedDirs.keys()],
-          fields: [...state.fields],
+          fields: [...fields],
+          ...(customTags ? { customTags } : {}),
         }),
       })
       state.job = job
@@ -792,6 +802,14 @@
     $id('scraper-fields-none')?.addEventListener('click', () => {
       state.fields.clear()
       renderFields()
+      updateStartButton()
+    })
+    $id('scraper-custom-tags')?.addEventListener('input', event => {
+      state.customTags = event.target.value
+      if (state.customTags.trim() && !state.fields.has('tags')) {
+        state.fields.add('tags')
+        renderFields()
+      }
       updateStartButton()
     })
     $id('scraper-start')?.addEventListener('click', () => { void startJob() })

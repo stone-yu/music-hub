@@ -82,7 +82,7 @@ export const PROVIDER_POSITIVE_TAGS = ['bpm', 'trackTotal', 'discTotal'] as cons
 
 /** Optional editable metadata from named provider fields only, not a dump of the response. */
 export type ProviderTrackTags = Partial<
-  Record<(typeof PROVIDER_TEXT_TAGS)[number] | 'genre', string> &
+  Record<(typeof PROVIDER_TEXT_TAGS)[number] | 'genre' | 'tags', string> &
   Record<(typeof PROVIDER_POSITIVE_TAGS)[number], number | string> &
   { compilation: boolean | number | string }
 >

@@ -57,6 +57,15 @@ export async function musicScraperRoutes(app: FastifyInstance, options: MusicScr
     return true
   }
 
+  // Read-only task history is also useful in the mobile client, which
+  // authenticates with an APPKEY instead of a browser session.
+  const allowTaskHistory = (req: FastifyRequest, reply: FastifyReply): boolean => {
+    reply.header('Cache-Control', 'no-store')
+    if (isKeyCall(req) || canViewApiRecords(req)) return true
+    reply.code(403).send({ error: '请先登录或提供有效 APPKEY 查看刮削任务' })
+    return false
+  }
+
   app.get<{ Querystring: { root?: string; path?: string } }>('/api/v1/music-scraper/browse', async (req, reply) => {
     if (!allowBrowser(req, reply)) return
     try {
@@ -108,7 +117,7 @@ export async function musicScraperRoutes(app: FastifyInstance, options: MusicScr
   })
 
   app.get('/api/v1/music-scraper/jobs', async (req, reply) => {
-    if (!allowBrowser(req, reply)) return
+    if (!allowTaskHistory(req, reply)) return
     try {
       return { jobs: service.listJobs(100) }
     } catch (error) {
@@ -117,7 +126,7 @@ export async function musicScraperRoutes(app: FastifyInstance, options: MusicScr
   })
 
   app.get<{ Params: { id: string } }>('/api/v1/music-scraper/jobs/:id', async (req, reply) => {
-    if (!allowBrowser(req, reply)) return
+    if (!allowTaskHistory(req, reply)) return
     try {
       const job = service.getJob(req.params.id)
       if (!job) return reply.code(404).send({ error: '刮削任务不存在或已过期' })

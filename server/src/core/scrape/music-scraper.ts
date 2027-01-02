@@ -7,7 +7,7 @@ import type { createTrackCandidateLookup } from '../search/candidates.js'
 export const SCRAPE_TAG_FIELDS = [
   'title', 'artist', 'album', 'albumArtist', 'genre', 'date', 'trackNumber', 'trackTotal',
   'discNumber', 'discTotal', 'composer', 'lyricist', 'language', 'isrc', 'bpm', 'compilation',
-  'publisher', 'copyright', 'comment', 'lyrics',
+  'publisher', 'copyright', 'comment', 'tags', 'lyrics',
 ] as const
 export type ScrapeTagField = (typeof SCRAPE_TAG_FIELDS)[number]
 export type ScrapeField = 'cover' | ScrapeTagField
@@ -86,6 +86,7 @@ interface InternalJob {
   failed: number
   results: ScraperResult[]
   createdAt: number
+  customTags?: string
   finishedAt?: number
   error?: string
 }
@@ -168,6 +169,34 @@ function relativeToMusicRoot(musicRoot: string, localDir: string): string {
 
 function normalizeText(value: unknown): string {
   return String(value ?? '').normalize('NFKC').toLowerCase().replace(/[\s\-_.,，。:：;；'"“”‘’()（）[\]【】]/gu, '')
+}
+
+function normalizeCustomTags(value: unknown): string | undefined {
+  if (value === undefined || value === null || value === '') return undefined
+  if (typeof value !== 'string') throw new MusicScraperError(400, '自定义标签格式无效')
+  const text = value.trim()
+  if (!text) return undefined
+  if (text.length > 4096 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(text)) {
+    throw new MusicScraperError(400, '自定义标签格式无效')
+  }
+  return text
+}
+
+function mergeTagText(...values: unknown[]): string | undefined {
+  const parts: string[] = []
+  const seen = new Set<string>()
+  for (const value of values) {
+    if (typeof value !== 'string') continue
+    for (const raw of value.split(/[;；,，]/u)) {
+      const part = raw.trim()
+      if (!part || part.length > 256 || seen.has(part)) continue
+      const joined = parts.length ? `${parts.join(';')};${part}` : part
+      if (joined.length > 4096) continue
+      seen.add(part)
+      parts.push(part)
+    }
+  }
+  return parts.length ? parts.join(';') : undefined
 }
 
 function fileNameTitle(relative: string): string {
@@ -404,6 +433,7 @@ export function createMusicScraperService(deps: MusicScraperDependencies) {
     relative: string,
     order: number,
     fields: readonly ScrapeField[],
+    customTags?: string,
   ): Promise<ScraperResult> {
     const fileName = path.posix.basename(relative)
     const remotePath = remotePathFor(mapping.remoteDir, relative)
@@ -423,11 +453,13 @@ export function createMusicScraperService(deps: MusicScraperDependencies) {
       return { ...base, status: 'skipped', error: '该文件不支持安全写回（仅支持单链接 MP3 / FLAC）' }
     }
     let best: CandidateEntry | undefined
+    let entries: CandidateEntry[] = []
     const lookup = deps.createCandidateLookup()
     try {
       for (const keyword of searchKeywords(info, relative)) {
         const result = await lookup.search(keyword, 3)
-        best = chooseBestCandidate(flattenCandidates(result), info, relative)
+        entries = flattenCandidates(result)
+        best = chooseBestCandidate(entries, info, relative)
         if (best) break
       }
     } catch (error) {
@@ -436,12 +468,41 @@ export function createMusicScraperService(deps: MusicScraperDependencies) {
     if (!best) return { ...base, status: 'skipped', error: '未找到匹配的候选歌曲' }
     const matched = candidateSummary(best)
     const selected = new Set(fields)
+    const candidateTags = candidateFieldValue(best.song, 'tags')
+    const mergedTags = selected.has('tags') && (candidateTags !== undefined || customTags)
+      ? mergeTagText((info as unknown as Record<string, unknown>).tags, candidateTags, customTags)
+      : undefined
+    let fallbackGenre: string | number | undefined
+    if (selected.has('genre') && candidateFieldValue(best.song, 'genre') === undefined) {
+      const explicit = chooseBestCandidate(
+        entries.filter(entry => candidateFieldValue(entry.song, 'genre') !== undefined),
+        info,
+        relative,
+      )
+      const explicitValue = explicit ? candidateFieldValue(explicit.song, 'genre') : undefined
+      if (explicitValue !== undefined) {
+        fallbackGenre = explicitValue
+      } else {
+        const txEntry = chooseBestCandidate(entries.filter(entry => entry.platform === 'tx'), info, relative)
+        const candidateId = txEntry?.song.candidateId
+        if (candidateId && typeof lookup.genre === 'function') {
+          try {
+            const genre = (await lookup.genre(candidateId)).genre
+            if (typeof genre === 'string' && genre.trim()) fallbackGenre = genre.trim()
+          } catch { /* genre enrichment is best-effort */ }
+        }
+      }
+    }
     const tags: Record<string, string | number> = {}
     const applied: string[] = []
     const missing: string[] = []
     for (const field of fields) {
       if (field === 'cover' || field === 'lyrics') continue
-      const value = candidateFieldValue(best.song, field)
+      const value = field === 'tags'
+        ? mergedTags
+        : field === 'genre' && fallbackGenre !== undefined
+          ? fallbackGenre
+          : candidateFieldValue(best.song, field)
       if (value === undefined) { missing.push(field); continue }
       if (!writable.has(field)) { missing.push(field); continue }
       tags[field] = value
@@ -535,7 +596,7 @@ export function createMusicScraperService(deps: MusicScraperDependencies) {
         for (;;) {
           const index = cursor++
           if (index >= expanded.length) return
-          const result = await scrapeFile(mapping, expanded[index]!, index, job.fields)
+          const result = await scrapeFile(mapping, expanded[index]!, index, job.fields, job.customTags)
           job.completed++
           if (result.status === 'updated') job.updated++
           else if (result.status === 'skipped') job.skipped++
@@ -662,7 +723,9 @@ export function createMusicScraperService(deps: MusicScraperDependencies) {
         return relative
       })
       const directories = rawDirectories.map(value => normalizeRelative(value, { allowRoot: true }))
-      const fields = normalizeFields(input.fields)
+      let fields = normalizeFields(input.fields)
+      const customTags = normalizeCustomTags(input.customTags)
+      if (customTags && !fields.includes('tags')) fields = normalizeFields([...fields, 'tags'])
       const job: InternalJob = {
         id: randomUUID(),
         status: 'running',
@@ -675,6 +738,7 @@ export function createMusicScraperService(deps: MusicScraperDependencies) {
         failed: 0,
         results: [],
         createdAt: Date.now(),
+        ...(customTags ? { customTags } : {}),
       }
       pruneJobs()
       jobs.set(job.id, job)

@@ -3,7 +3,7 @@ import {
   genreLabel, INVALID_TAG_CHAR, providerTagText, PROVIDER_POSITIVE_TAGS, PROVIDER_TEXT_TAGS,
   releaseDate, releasePosition, type MusicInfo,
 } from '../adapters/common.js'
-import { fetchLyric } from '../adapters/metadata.js'
+import { fetchGenre, fetchLyric } from '../adapters/metadata.js'
 import { candidateMgLyricUrl } from '../adapters/mg/lyric.js'
 import { taskImageUrl } from '../download/task-view.js'
 import { searchService, type Platform } from './index.js'
@@ -15,7 +15,7 @@ const MAX_CONCURRENT_LYRIC_REQUESTS = 8
 const MAX_LYRICS = 32_768 // local track tag limit
 
 type CandidateTags = Partial<
-  Record<'title' | 'artist' | 'album' | 'date' | 'genre' | (typeof PROVIDER_TEXT_TAGS)[number], string> &
+  Record<'title' | 'artist' | 'album' | 'date' | 'genre' | 'tags' | (typeof PROVIDER_TEXT_TAGS)[number], string> &
   Record<'trackNumber' | 'discNumber' | (typeof PROVIDER_POSITIVE_TAGS)[number], number> &
   { compilation: 0 | 1 }
 >
@@ -41,6 +41,11 @@ function candidateTags(song: MusicInfo, date?: string, trackNumber?: string, dis
   }
   const genre = Object.hasOwn(supplied, 'genre') ? genreLabel(supplied.genre) : undefined
   if (genre !== undefined) tags.genre = genre
+  const customTags = Object.hasOwn(supplied, 'tags') ? supplied.tags : undefined
+  if (typeof customTags === 'string') {
+    const value = customTags.trim()
+    if (value && value.length <= 4096 && !INVALID_TAG_CHAR.test(value)) tags.tags = value
+  }
   const compilation = Object.hasOwn(supplied, 'compilation') ? supplied.compilation : undefined
   if (compilation === 0 || compilation === '0' || compilation === false) tags.compilation = 0
   if (compilation === 1 || compilation === '1' || compilation === true) tags.compilation = 1
@@ -50,6 +55,7 @@ function candidateTags(song: MusicInfo, date?: string, trackNumber?: string, dis
 export interface CandidateDependencies {
   search: typeof searchService.searchAggregate
   lyric: typeof fetchLyric
+  genre: typeof fetchGenre
   now: () => number
 }
 
@@ -102,7 +108,7 @@ function issueReceipt<T>(pool: Map<string, T>, entry: T): string {
 }
 
 export function createTrackCandidateLookup(overrides: Partial<CandidateDependencies> = {}) {
-  const { search = searchService.searchAggregate, lyric = fetchLyric, now = Date.now } = overrides
+  const { search = searchService.searchAggregate, lyric = fetchLyric, genre = fetchGenre, now = Date.now } = overrides
   const lyricReceipts = new Map<string, { platform: Platform; track: MusicInfo; expiresAt: number }>()
   const coverReceipts = new Map<string, { url: string; expiresAt: number }>()
   let inFlight = 0
@@ -165,6 +171,17 @@ export function createTrackCandidateLookup(overrides: Partial<CandidateDependenc
         return {}
       } finally {
         inFlight--
+      }
+    },
+
+    async genre(candidateId: string): Promise<{ genre?: string }> {
+      const selected = lyricReceipts.get(candidateId)
+      if (!selected || selected.expiresAt <= now()) return {}
+      try {
+        const label = genreLabel(await genre(selected.platform, selected.track))
+        return label ? { genre: label } : {}
+      } catch {
+        return {}
       }
     },
   }

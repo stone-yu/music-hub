@@ -192,6 +192,27 @@
   min-width: 0;
 }
 .scraper-field span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scraper-custom-tags {
+  display: grid;
+  gap: 6px;
+  margin-top: 4px;
+  padding: 11px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-soft);
+}
+.scraper-custom-tags label { font-size: 12px; font-weight: 650; color: var(--ink); }
+.scraper-custom-tags input {
+  width: 100%;
+  min-height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--ink);
+  font-size: 12px;
+}
+.scraper-custom-tags .hint { margin: 0; color: var(--text-muted); font-size: 11px; line-height: 1.45; }
 .scraper-run-row {
   display: flex;
   align-items: center;
@@ -446,11 +467,8 @@
 }
 
 /* Music scraper jobs inside Task Center */
-.task-scrape-section {
-  margin-top: 30px;
-  padding-top: 22px;
-  border-top: 1px solid var(--border);
-}
+#view-tasks .task-pane[hidden],
+#task-scrape-detail[hidden] { display: none; }
 .task-scrape-head {
   display: flex;
   align-items: center;
@@ -464,9 +482,32 @@
 .task-scrape-head .hint { color: var(--text-muted); font-size: 12px; }
 .task-scrape-card .task-copy p { color: var(--text-muted); font-size: 12px; }
 .task-scrape-meta { margin: 8px 0 0; color: var(--text-muted); font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
-.task-scrape-details { margin-top: 10px; border-top: 1px solid var(--border); padding-top: 9px; }
-.task-scrape-details summary { cursor: pointer; color: var(--accent); font-size: 13px; font-weight: 650; }
+.task-scrape-detail { display: grid; gap: 14px; }
+.task-scrape-detail-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 4px; }
+.task-scrape-detail-title { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.task-scrape-detail-title h2 { margin: 0; font-size: 20px; font-weight: 700; letter-spacing: -.02em; }
+.task-scrape-job { margin: 0; }
+.task-scrape-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 4px 0;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+.task-scrape-pagination button {
+  padding: 7px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+  color: var(--text);
+  cursor: pointer;
+}
+.task-scrape-pagination button:disabled { opacity: .45; cursor: default; }
 .task-scrape-songs { display: grid; gap: 8px; margin-top: 10px; }
+.task-scrape-detail .task-scrape-songs { margin-top: 0; }
 .task-scrape-song {
   padding: 9px 11px;
   border: 1px solid var(--border);
@@ -493,4 +534,5 @@
 @media (max-width: 620px) {
   .task-scrape-changes li { grid-template-columns: 72px minmax(0, 1fr); }
   .task-scrape-changes .change-label { grid-column: 1 / -1; }
+  .task-scrape-pagination { justify-content: space-between; gap: 8px; }
 }

@@ -215,7 +215,7 @@ function initProfileMenu() {
 const navigation = {
   home: [['推荐','home','','recommended'],['歌曲','lib-songs','','songs'],['专辑','groups','album','albums'],['歌手','groups','artist','artists'],['歌单','lib-playlists','','playlists'],['收藏','lib-songs','starred','favorites']],
   search: [['热歌','search','3778678','hot'],['飙升','search','19723756','trending'],['原创','search','2884035','original'],['歌单','playlists','','playlists']],
-  tasks: [['全部','tasks','all'],['处理','tasks','active'],['失败','tasks','failed'],['完成','tasks','done']],
+  tasks: [['下载任务','tasks','downloads','downloads'],['刮削任务','tasks','scrapes','scrapes']],
   scraper: [['批量刮削','scraper','','batch']],
   sources: [['音源管理','sources','','manage']],
   xiaoai: [['设备与播放','xiaoai','','devices'],['对话记录','speaker-log','history'],['播放记录','speaker-log','traces']],
@@ -231,6 +231,7 @@ const sectionHash = (section, index) => {
 }
 const menuRoutes = new Map(Object.entries(navigation).flatMap(([section, children]) =>
   children.map((_, index) => [sectionHash(section, index), () => openSection(section, index, false)])))
+for (const legacy of ['all', 'active', 'failed', 'done']) menuRoutes.set(`#/tasks/${legacy}`, () => openSection('tasks', 0, false))
 for (const view of Object.keys(extraViews)) menuRoutes.set(`#/${extraViews[view]}/${view}`, () => openExtraView(view, false))
 for (const [view, section] of Object.entries(legacyExtraViews)) menuRoutes.set(`#/${section}/${view}`, () => {
   history.replaceState(null, '', `#/${extraViews[view]}/${view}`)
@@ -346,7 +347,15 @@ function openSection(section, index = lastChild[section], record = true) {
   if (view === 'lib-songs') { $('#lib-group-back').hidden = true; libSongsPage = 1; loadLibSongs() }
   if (view === 'playlists') loadPlaylists()
   if (view === 'search') { const rank = $(`#rank-tabs [data-id="${sub}"]`); $$('#rank-tabs .ptab').forEach(t => t.classList.toggle('active', t===rank)); ++networkSearchRequest; loadSearchSquare() }
-  if (view === 'tasks') globalTasksTick()
+  if (view === 'tasks') {
+    activeScrapeJobId = null
+    scrapeDetailPage = 1
+    renderTaskCenterTab()
+    globalTasksTick()
+  } else if (activeScrapeJobId) {
+    activeScrapeJobId = null
+    scrapeDetailPage = 1
+  }
   if (view === 'scraper') window.musicScraper?.('open')
   if (view === 'sources') loadSources()
   if (view === 'api-list') loadApiList()
@@ -1239,6 +1248,22 @@ function renderPlaylistDetail(info) {
 let dlPollTimer = null
 let dlActiveCount = 0
 let taskPollVersion = 0
+let scrapeJobsCache = []
+let activeScrapeJobId = null
+let scrapeDetailPage = 1
+const SCRAPE_DETAIL_PAGE_SIZE = 20
+
+function renderTaskCenterTab() {
+  const downloads = $('#task-download-pane')
+  const scrapes = $('#task-scrape-pane')
+  const detail = $('#task-scrape-detail')
+  if (!downloads || !scrapes || !detail) return
+  const scrapeTab = currentSub === 'scrapes'
+  const detailOpen = scrapeTab && activeScrapeJobId != null
+  downloads.hidden = scrapeTab || detailOpen
+  scrapes.hidden = !scrapeTab || detailOpen
+  detail.hidden = !detailOpen
+}
 
 function startGlobalTasksPolling() {
   if (dlPollTimer) return
@@ -1249,18 +1274,27 @@ async function globalTasksTick() {
   const version = ++taskPollVersion
   let tasks
   try { tasks = (await fetchJSON('/api/v1/tasks')).tasks || [] } catch { return }
-  let scraperJobs = []
-  if ($('#view-tasks').classList.contains('active')) {
-    try { scraperJobs = (await fetchJSON('/api/v1/music-scraper/jobs')).jobs || [] } catch { scraperJobs = [] }
+  const tasksView = $('#view-tasks').classList.contains('active')
+  let scraperJobs = scrapeJobsCache
+  if (tasksView && currentSub === 'scrapes') {
+    try {
+      scraperJobs = (await fetchJSON('/api/v1/music-scraper/jobs')).jobs || []
+      scrapeJobsCache = scraperJobs
+    } catch { scraperJobs = scrapeJobsCache }
   }
   if (version !== taskPollVersion) return
   dlActiveCount = tasks.filter(task => taskCategory(task) === 'active').length
   const badge = $('#float-dl-badge')
   badge.textContent = dlActiveCount
   badge.hidden = dlActiveCount === 0
-  if ($('#view-tasks').classList.contains('active')) {
-    renderTasksInto('#tasks-list', '#tasks-summary', tasks.filter(t => currentSub === 'all' || taskCategory(t) === currentSub))
-    renderScraperTasks(scraperJobs)
+  if (tasksView) {
+    renderTasksInto('#tasks-list', '#tasks-summary', tasks)
+    if (currentSub === 'scrapes') {
+      renderScraperTasks(scraperJobs)
+      if (activeScrapeJobId) {
+        renderScrapeDetail(scraperJobs.find(job => job.id === activeScrapeJobId))
+      }
+    }
   }
   // 面板打开时才刷新列表
   if ($('#float-dl-panel').classList.contains('show')) {
@@ -1315,7 +1349,7 @@ function renderTasksInto(listSel, summarySel, tasks) {
   for (const task of tasks) counts[taskCategory(task)]++
   const summary = `${tasks.length} 项 · 处理中 ${counts.active} · 完成 ${counts.done} · 未完成 ${counts.failed}`
   if (summarySel && $(summarySel).textContent !== summary) $(summarySel).textContent = summary
-  const html = tasks.length ? `<div class="task-card-list">${tasks.map(taskCardHtml).join('')}</div>` : '<div class="tasks-empty"><span aria-hidden="true">↓</span><h3>这个分类里还没有任务</h3><p>从网络添加歌曲后，可以在这里查看下载和整理进度。</p><button type="button" data-discover>去发现音乐</button></div>'
+  const html = tasks.length ? `<div class="task-card-list">${tasks.map(taskCardHtml).join('')}</div>` : '<div class="tasks-empty"><span aria-hidden="true">↓</span><h3>还没有下载任务</h3><p>从网络添加歌曲后，可以在这里查看下载和整理进度。</p><button type="button" data-discover>去发现音乐</button></div>'
   if (container.taskHtml === html) return
   container.taskHtml = html
   container.innerHTML = html
@@ -1340,52 +1374,120 @@ function taskScrapeCategory(job) {
   if (job.status === 'running') return 'active'
   return 'done'
 }
+function taskScrapeProgressHtml(job) {
+  return job.status === 'running' && job.total > 0
+    ? `<div class="task-meter"><progress aria-label="刮削进度" max="${job.total}" value="${Math.min(job.completed || 0, job.total)}"></progress><span>${job.completed || 0}/${job.total}</span></div>`
+    : ''
+}
+function scrapeSongHtml(result) {
+  const changes = Array.isArray(result.changes) ? result.changes : []
+  const applied = Array.isArray(result.applied) ? result.applied : []
+  const changedHtml = changes.length
+    ? `<ul class="task-scrape-changes">${changes.map(change => `<li><span class="change-label">${escapeHtml(scraperFieldLabel(change.field))}</span><span class="change-before">${escapeHtml(change.before ?? '—')}</span><span aria-hidden="true">→</span><span class="change-after">${escapeHtml(change.after ?? '—')}</span></li>`).join('')}</ul>`
+    : (applied.length ? `<p class="hint">已处理：${escapeHtml(applied.map(scraperFieldLabel).join('、'))}（与原有标签相同）</p>` : '')
+  const matched = result.matched
+    ? `<p class="task-scrape-matched">匹配：${escapeHtml([result.matched.platform, result.matched.name, result.matched.singer, result.matched.album].filter(Boolean).join(' · '))}</p>`
+    : ''
+  const missing = Array.isArray(result.missing) && result.missing.length
+    ? `<p class="hint">未获取（保留原值）：${escapeHtml(result.missing.map(scraperFieldLabel).join('、'))}</p>` : ''
+  const error = result.error ? `<p class="task-note">${escapeHtml(result.error)}</p>` : ''
+  return `<div class="task-scrape-song"><div class="task-scrape-song-head"><span class="task-state">${escapeHtml(scraperResultStatusLabel(result.status))}</span><strong>${escapeHtml(result.fileName || result.path || '未命名')}</strong></div>${matched}${changedHtml}${missing}${error}</div>`
+}
 function taskScrapeCardHtml(job) {
   const results = Array.isArray(job.results) ? job.results : []
   const fields = (Array.isArray(job.fields) ? job.fields : []).map(scraperFieldLabel).join('、') || '未记录'
   const created = job.createdAt ? new Date(job.createdAt).toLocaleString('zh-CN', { hour12: false }) : ''
   const statusText = job.status === 'running' ? '进行中' : job.status === 'failed' ? '失败' : '完成'
-  const progress = job.status === 'running' && job.total > 0
-    ? `<div class="task-meter"><progress aria-label="刮削进度" max="${job.total}" value="${Math.min(job.completed || 0, job.total)}"></progress><span>${job.completed || 0}/${job.total}</span></div>`
-    : ''
-  const songs = results.map(result => {
-    const changes = Array.isArray(result.changes) ? result.changes : []
-    const changedHtml = changes.length
-      ? `<ul class="task-scrape-changes">${changes.map(change => `<li><span class="change-label">${escapeHtml(scraperFieldLabel(change.field))}</span><span class="change-before">${escapeHtml(change.before ?? '—')}</span><span aria-hidden="true">→</span><span class="change-after">${escapeHtml(change.after ?? '—')}</span></li>`).join('')}</ul>`
-      : (Array.isArray(result.applied) && result.applied.length
-        ? `<p class="hint">已处理：${escapeHtml(result.applied.map(scraperFieldLabel).join('、'))}（与原有标签相同）</p>` : '')
-    const matched = result.matched
-      ? `<p class="task-scrape-matched">匹配：${escapeHtml([result.matched.platform, result.matched.name, result.matched.singer, result.matched.album].filter(Boolean).join(' · '))}</p>`
-      : ''
-    const missing = Array.isArray(result.missing) && result.missing.length
-      ? `<p class="hint">未获取（保留原值）：${escapeHtml(result.missing.map(scraperFieldLabel).join('、'))}</p>` : ''
-    const error = result.error ? `<p class="task-note">${escapeHtml(result.error)}</p>` : ''
-    return `<div class="task-scrape-song"><div class="task-scrape-song-head"><span class="task-state">${escapeHtml(scraperResultStatusLabel(result.status))}</span><strong>${escapeHtml(result.fileName || result.path || '未命名')}</strong></div>${matched}${changedHtml}${missing}${error}</div>`
-  }).join('')
   return `<article class="task-card task-item task-scrape-card">
     <div class="task-item-head"><span class="task-art" aria-hidden="true">🎵</span><div class="task-copy"><h3>音乐刮削 · ${job.total || results.length || 0} 首</h3><p>${escapeHtml(job.root || '')}${created ? ` · ${escapeHtml(created)}` : ''}</p></div><span class="task-state">${escapeHtml(statusText)}</span></div>
     <p class="task-scrape-meta">刮削内容：${escapeHtml(fields)}</p>
     <p class="task-scrape-meta">总数 ${job.total || 0} · 已更新 ${job.updated || 0} · 跳过 ${job.skipped || 0} · 失败 ${job.failed || 0}${job.error ? ` · ${escapeHtml(job.error)}` : ''}</p>
-    ${progress}
-    <details class="task-scrape-details"><summary>查看每首歌曲的标签变更（${results.length} 首）</summary><div class="task-scrape-songs">${songs || '<p class="hint">暂无歌曲结果，任务仍在处理中。</p>'}</div></details>
+    ${taskScrapeProgressHtml(job)}
+    <div class="task-item-actions"><button type="button" class="task-primary" data-scrape-detail="${escapeHtml(job.id)}">查看详情</button></div>
   </article>`
 }
 function renderScraperTasks(jobs) {
   const container = $('#task-scrape-list')
   if (!container) return
-  const filtered = jobs.filter(job => currentSub === 'all' || taskScrapeCategory(job) === currentSub)
+  const list = Array.isArray(jobs) ? jobs : []
+  scrapeJobsCache = list
   const summary = $('#task-scrape-summary')
   if (summary) {
     const counts = { active: 0, done: 0, failed: 0 }
-    for (const job of filtered) counts[taskScrapeCategory(job)]++
-    summary.textContent = `${filtered.length} 个任务 · 处理中 ${counts.active} · 完成 ${counts.done} · 失败 ${counts.failed}`
+    for (const job of list) counts[taskScrapeCategory(job)]++
+    summary.textContent = `${list.length} 个任务 · 处理中 ${counts.active} · 完成 ${counts.done} · 失败 ${counts.failed}`
   }
-  const html = filtered.length
-    ? `<div class="task-card-list">${filtered.map(taskScrapeCardHtml).join('')}</div>`
-    : '<div class="tasks-empty"><h3>还没有音乐刮削任务</h3><p>在「音乐刮削」选择目录或歌曲后，可以在这里查看历史记录和每首歌的标签变更。</p></div>'
+  const html = list.length
+    ? `<div class="task-card-list">${list.map(taskScrapeCardHtml).join('')}</div>`
+    : '<div class="tasks-empty"><h3>还没有刮削任务</h3><p>在「音乐刮削」选择目录或歌曲后，可以在这里查看历史记录和每首歌的标签变更。</p></div>'
   if (container.taskHtml === html) return
   container.taskHtml = html
   container.innerHTML = html
+  container.querySelectorAll('[data-scrape-detail]').forEach(button => {
+    button.addEventListener('click', () => openScrapeDetail(button.dataset.scrapeDetail))
+  })
+}
+function closeScrapeDetail() {
+  activeScrapeJobId = null
+  scrapeDetailPage = 1
+  renderTaskCenterTab()
+  void globalTasksTick()
+}
+function openScrapeDetail(id) {
+  activeScrapeJobId = id
+  scrapeDetailPage = 1
+  renderTaskCenterTab()
+  renderScrapeDetail(scrapeJobsCache.find(job => job.id === id))
+  void globalTasksTick()
+}
+function renderScrapeDetail(job) {
+  const detail = $('#task-scrape-detail')
+  if (!detail) return
+  if (!job) {
+    const html = '<div class="task-scrape-detail-head"><button type="button" id="task-scrape-back" class="back-btn">← 返回刮削任务</button><h2>刮削任务详情</h2></div><div class="empty">任务不存在或仍在加载…</div>'
+    if (detail.taskHtml === html) return
+    detail.taskHtml = html
+    detail.innerHTML = html
+    detail.querySelector('#task-scrape-back')?.addEventListener('click', closeScrapeDetail)
+    return
+  }
+  const results = (Array.isArray(job.results) ? [...job.results] : []).sort((a, b) => (a.order || 0) - (b.order || 0))
+  const pages = Math.max(1, Math.ceil(results.length / SCRAPE_DETAIL_PAGE_SIZE))
+  scrapeDetailPage = Math.min(Math.max(1, scrapeDetailPage), pages)
+  const start = (scrapeDetailPage - 1) * SCRAPE_DETAIL_PAGE_SIZE
+  const pageResults = results.slice(start, start + SCRAPE_DETAIL_PAGE_SIZE)
+  const fields = (Array.isArray(job.fields) ? job.fields : []).map(scraperFieldLabel).join('、') || '未记录'
+  const created = job.createdAt ? new Date(job.createdAt).toLocaleString('zh-CN', { hour12: false }) : ''
+  const statusText = job.status === 'running' ? '进行中' : job.status === 'failed' ? '失败' : '完成'
+  const pending = job.status === 'running' || (job.completed || 0) < (job.total || 0)
+  const songs = pageResults.length
+    ? pageResults.map(scrapeSongHtml).join('')
+    : `<div class="empty">${pending ? '任务仍在处理中，暂时没有歌曲结果。' : '这次任务没有生成歌曲结果。'}</div>`
+  const pagination = results.length
+    ? `<div class="task-scrape-pagination"><button type="button" data-scrape-page="prev"${scrapeDetailPage <= 1 ? ' disabled' : ''}>上一页</button><span>第 ${scrapeDetailPage} / ${pages} 页 · 共 ${results.length} 首</span><button type="button" data-scrape-page="next"${scrapeDetailPage >= pages ? ' disabled' : ''}>下一页</button></div>`
+    : ''
+  const html = `<div class="task-scrape-detail-head"><button type="button" id="task-scrape-back" class="back-btn">← 返回刮削任务</button><div class="task-scrape-detail-title"><h2>刮削任务详情</h2><span class="task-state">${escapeHtml(statusText)}</span></div></div>
+    <article class="task-card task-item task-scrape-job">
+      <div class="task-item-head"><span class="task-art" aria-hidden="true">🎵</span><div class="task-copy"><h3>音乐刮削 · ${job.total || results.length || 0} 首</h3><p>${escapeHtml(job.root || '')}${created ? ` · ${escapeHtml(created)}` : ''}</p></div><span class="task-state">${escapeHtml(statusText)}</span></div>
+      <p class="task-scrape-meta">刮削内容：${escapeHtml(fields)}</p>
+      <p class="task-scrape-meta">总数 ${job.total || 0} · 已更新 ${job.updated || 0} · 跳过 ${job.skipped || 0} · 失败 ${job.failed || 0}</p>
+      ${taskScrapeProgressHtml(job)}
+      ${job.error ? `<p class="task-note">${escapeHtml(job.error)}</p>` : ''}
+    </article>
+    ${pending ? '<p class="hint">任务仍在处理中，歌曲结果会持续更新。</p>' : ''}
+    <div class="task-scrape-songs">${songs}</div>
+    ${pagination}`
+  if (detail.taskHtml === html) return
+  detail.taskHtml = html
+  detail.innerHTML = html
+  detail.querySelector('#task-scrape-back')?.addEventListener('click', closeScrapeDetail)
+  detail.querySelectorAll('[data-scrape-page]').forEach(button => {
+    if (button.disabled) return
+    button.addEventListener('click', () => {
+      scrapeDetailPage += button.dataset.scrapePage === 'next' ? 1 : -1
+      renderScrapeDetail(job)
+    })
+  })
 }
 $('#task-scrape-refresh')?.addEventListener('click', () => { void globalTasksTick() })
 

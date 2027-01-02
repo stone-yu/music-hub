@@ -16,6 +16,7 @@ import { getKwPic } from './kw/pic.js'
 import { getKgLyric } from './kg/lyric.js'
 import { getKgPic } from './kg/pic.js'
 import { getTxLyric } from './tx/lyric.js'
+import { getTxGenre } from './tx/genre.js'
 import { getWyLyric } from './wy/lyric.js'
 import { getMgLyric } from './mg/lyric.js'
 import { logger } from '../logger.js'
@@ -65,6 +66,21 @@ export async function fetchCoverUrl(platform: string, musicInfo: MusicInfo): Pro
     }
   } catch (err) {
     logger.warn({ platform, songmid: musicInfo.songmid, err: (err as Error).message }, '[metadata] cover fetch failed')
+    return null
+  }
+}
+
+/** 取流派（best-effort，失败返回 null 不抛）。目前搜索聚合里只有 QQ 提供可靠的文字流派。 */
+export async function fetchGenre(platform: string, musicInfo: MusicInfo): Promise<string | null> {
+  try {
+    switch (platform) {
+      case 'tx':
+        return await getTxGenre(musicInfo)
+      default:
+        return null
+    }
+  } catch (err) {
+    logger.warn({ platform, songmid: musicInfo.songmid, err: (err as Error).message }, '[metadata] genre fetch failed')
     return null
   }
 }
