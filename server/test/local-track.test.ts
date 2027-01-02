@@ -1166,4 +1166,33 @@ for (const format of ['mp3', 'flac']) {
     assert.equal(fresh.editable, true)
     assert.equal((await freshService.readCover('song-1')).mimeType, 'image/jpeg')
   })
+
+  test('MP3 tag-only fallback keeps existing artwork untouched', media, async t => {
+    const f = fixture(t, 'mp3', { cover: true })
+    f.generate()
+    const coverHash = hashStream(f.file, '0:v')
+    let failed = false
+    const setup: LocalTrackDependencies = {
+      ...f.setup,
+      runMedia: async (tool, args, fds) => {
+        if (tool === 'ffmpeg' && args.includes('-map_metadata') && !failed) {
+          failed = true
+          throw new LocalTrackError(422, 'remux_failed', '无法生成仅修改标签的音频文件，未修改原件。')
+        }
+        return runLocalMedia(tool, args, fds)
+      },
+    }
+    const service = new LocalTrackService(setup)
+    const before = await service.read('song-1')
+    await service.update('song-1', {
+      fingerprint: before.fingerprint,
+      tags: { title: 'Fallback Title', genre: '流行' },
+    })
+    assert.equal(failed, true)
+    const fresh = await new LocalTrackService(f.setup).read('song-1')
+    assert.equal(fresh.title, 'Fallback Title')
+    assert.equal(fresh.genre, '流行')
+    assert.equal(fresh.hasArtwork, true)
+    assert.equal(hashStream(f.file, '0:v'), coverHash)
+  })
 }

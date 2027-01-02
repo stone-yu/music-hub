@@ -39,3 +39,35 @@ test('task card distinguishes organization, tag writing and scan states', () => 
   assert.match(render(failed), /扫描连接失败/)
   assert.match(render({ ...track, status: 'completed', scrapeTargetMode: 'none', phases: { organize: { state: 'skipped' } } }), /仅下载，不整理/)
 })
+
+test('task center renders music scraper history and per-song tag changes', () => {
+  const start = source.indexOf('const SCRAPE_FIELD_LABELS')
+  const end = source.indexOf("$('#task-scrape-refresh')")
+  assert.ok(start >= 0 && end > start)
+  const context = vm.createContext({
+    escapeHtml: (value: unknown) => String(value).replace(/</g, '&lt;').replace(/"/g, '&quot;'),
+    currentSub: 'all',
+  })
+  vm.runInContext(source.slice(start, end), context)
+  const renderJob = vm.runInContext('taskScrapeCardHtml', context)
+  const html = renderJob({
+    id: 'job-1', status: 'done', root: '/music', fields: ['title', 'cover', 'lyrics'],
+    total: 1, completed: 1, updated: 1, skipped: 0, failed: 0, createdAt: 1700000000000,
+    results: [{
+      fileName: 'song.mp3', path: 'Artist/song.mp3', status: 'updated',
+      applied: ['title', 'cover'], missing: ['lyrics'],
+      changes: [
+        { field: 'title', before: '旧标题', after: '新标题' },
+        { field: 'cover', before: '无封面', after: '已更新封面' },
+      ],
+      matched: { platform: 'kw', name: '新标题', singer: '歌手' },
+    }],
+  })
+  assert.match(html, /音乐刮削 · 1 首/)
+  assert.match(html, /标题、歌曲图片、歌词/)
+  assert.match(html, /旧标题/)
+  assert.match(html, /新标题/)
+  assert.match(html, /已更新封面/)
+  assert.match(html, /未获取（保留原值）：歌词/)
+  assert.match(html, /查看每首歌曲的标签变更/)
+})

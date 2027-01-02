@@ -444,3 +444,53 @@
 @media (max-width: 620px) {
   .scraper-info-edit-grid { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* Music scraper jobs inside Task Center */
+.task-scrape-section {
+  margin-top: 30px;
+  padding-top: 22px;
+  border-top: 1px solid var(--border);
+}
+.task-scrape-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.task-scrape-head > div { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; min-width: 0; }
+.task-scrape-head h2 { margin: 0; font-size: 18px; font-weight: 700; letter-spacing: -.02em; }
+.task-scrape-head .hint { color: var(--text-muted); font-size: 12px; }
+.task-scrape-card .task-copy p { color: var(--text-muted); font-size: 12px; }
+.task-scrape-meta { margin: 8px 0 0; color: var(--text-muted); font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
+.task-scrape-details { margin-top: 10px; border-top: 1px solid var(--border); padding-top: 9px; }
+.task-scrape-details summary { cursor: pointer; color: var(--accent); font-size: 13px; font-weight: 650; }
+.task-scrape-songs { display: grid; gap: 8px; margin-top: 10px; }
+.task-scrape-song {
+  padding: 9px 11px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-soft);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.task-scrape-song-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.task-scrape-song-head strong { min-width: 0; font-size: 13px; overflow-wrap: anywhere; }
+.task-scrape-matched { margin: 4px 0 0; color: var(--text-muted); overflow-wrap: anywhere; }
+.task-scrape-changes { list-style: none; margin: 7px 0 0; padding: 0; display: grid; gap: 4px; }
+.task-scrape-changes li {
+  display: grid;
+  grid-template-columns: 82px minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: 6px;
+  align-items: start;
+}
+.task-scrape-changes .change-label { color: var(--text-muted); }
+.task-scrape-changes .change-before { color: var(--text-muted); text-decoration: line-through; overflow-wrap: anywhere; }
+.task-scrape-changes .change-after { color: var(--ink); overflow-wrap: anywhere; }
+.task-scrape-song .task-note { margin: 5px 0 0; font-size: 11px; }
+.task-scrape-song .hint { margin: 5px 0 0; color: var(--text-muted); font-size: 11px; overflow-wrap: anywhere; }
+@media (max-width: 620px) {
+  .task-scrape-changes li { grid-template-columns: 72px minmax(0, 1fr); }
+  .task-scrape-changes .change-label { grid-column: 1 / -1; }
+}

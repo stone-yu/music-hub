@@ -1249,6 +1249,10 @@ async function globalTasksTick() {
   const version = ++taskPollVersion
   let tasks
   try { tasks = (await fetchJSON('/api/v1/tasks')).tasks || [] } catch { return }
+  let scraperJobs = []
+  if ($('#view-tasks').classList.contains('active')) {
+    try { scraperJobs = (await fetchJSON('/api/v1/music-scraper/jobs')).jobs || [] } catch { scraperJobs = [] }
+  }
   if (version !== taskPollVersion) return
   dlActiveCount = tasks.filter(task => taskCategory(task) === 'active').length
   const badge = $('#float-dl-badge')
@@ -1256,6 +1260,7 @@ async function globalTasksTick() {
   badge.hidden = dlActiveCount === 0
   if ($('#view-tasks').classList.contains('active')) {
     renderTasksInto('#tasks-list', '#tasks-summary', tasks.filter(t => currentSub === 'all' || taskCategory(t) === currentSub))
+    renderScraperTasks(scraperJobs)
   }
   // 面板打开时才刷新列表
   if ($('#float-dl-panel').classList.contains('show')) {
@@ -1320,6 +1325,69 @@ function renderTasksInto(listSel, summarySel, tasks) {
   container.querySelectorAll('[data-cancel]').forEach((b) => b.addEventListener('click', () => act(`/api/v1/tasks/${b.dataset.cancel}/cancel`, 'POST', '已取消')))
   container.querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', () => act(`/api/v1/tasks/${b.dataset.del}`, 'DELETE', '已删除')))
 }
+
+const SCRAPE_FIELD_LABELS = {
+  cover: '歌曲图片', lyrics: '歌词', title: '标题', album: '专辑', artist: '艺人', genre: '流派',
+  albumArtist: '专辑艺人', date: '发行日期', trackNumber: '曲目号', trackTotal: '曲目总数',
+  discNumber: '碟片号', discTotal: '碟片总数', composer: '作曲', lyricist: '作词', language: '语言',
+  isrc: 'ISRC', bpm: 'BPM', compilation: '合辑', publisher: '发行方', copyright: '版权',
+  comment: '备注', tags: '标签',
+}
+const scraperFieldLabel = field => SCRAPE_FIELD_LABELS[field] || field
+const scraperResultStatusLabel = status => ({ updated: '已更新', skipped: '已跳过', failed: '失败' }[status] || status)
+function taskScrapeCategory(job) {
+  if (job.status === 'failed') return 'failed'
+  if (job.status === 'running') return 'active'
+  return 'done'
+}
+function taskScrapeCardHtml(job) {
+  const results = Array.isArray(job.results) ? job.results : []
+  const fields = (Array.isArray(job.fields) ? job.fields : []).map(scraperFieldLabel).join('、') || '未记录'
+  const created = job.createdAt ? new Date(job.createdAt).toLocaleString('zh-CN', { hour12: false }) : ''
+  const statusText = job.status === 'running' ? '进行中' : job.status === 'failed' ? '失败' : '完成'
+  const progress = job.status === 'running' && job.total > 0
+    ? `<div class="task-meter"><progress aria-label="刮削进度" max="${job.total}" value="${Math.min(job.completed || 0, job.total)}"></progress><span>${job.completed || 0}/${job.total}</span></div>`
+    : ''
+  const songs = results.map(result => {
+    const changes = Array.isArray(result.changes) ? result.changes : []
+    const changedHtml = changes.length
+      ? `<ul class="task-scrape-changes">${changes.map(change => `<li><span class="change-label">${escapeHtml(scraperFieldLabel(change.field))}</span><span class="change-before">${escapeHtml(change.before ?? '—')}</span><span aria-hidden="true">→</span><span class="change-after">${escapeHtml(change.after ?? '—')}</span></li>`).join('')}</ul>`
+      : (Array.isArray(result.applied) && result.applied.length
+        ? `<p class="hint">已处理：${escapeHtml(result.applied.map(scraperFieldLabel).join('、'))}（与原有标签相同）</p>` : '')
+    const matched = result.matched
+      ? `<p class="task-scrape-matched">匹配：${escapeHtml([result.matched.platform, result.matched.name, result.matched.singer, result.matched.album].filter(Boolean).join(' · '))}</p>`
+      : ''
+    const missing = Array.isArray(result.missing) && result.missing.length
+      ? `<p class="hint">未获取（保留原值）：${escapeHtml(result.missing.map(scraperFieldLabel).join('、'))}</p>` : ''
+    const error = result.error ? `<p class="task-note">${escapeHtml(result.error)}</p>` : ''
+    return `<div class="task-scrape-song"><div class="task-scrape-song-head"><span class="task-state">${escapeHtml(scraperResultStatusLabel(result.status))}</span><strong>${escapeHtml(result.fileName || result.path || '未命名')}</strong></div>${matched}${changedHtml}${missing}${error}</div>`
+  }).join('')
+  return `<article class="task-card task-item task-scrape-card">
+    <div class="task-item-head"><span class="task-art" aria-hidden="true">🎵</span><div class="task-copy"><h3>音乐刮削 · ${job.total || results.length || 0} 首</h3><p>${escapeHtml(job.root || '')}${created ? ` · ${escapeHtml(created)}` : ''}</p></div><span class="task-state">${escapeHtml(statusText)}</span></div>
+    <p class="task-scrape-meta">刮削内容：${escapeHtml(fields)}</p>
+    <p class="task-scrape-meta">总数 ${job.total || 0} · 已更新 ${job.updated || 0} · 跳过 ${job.skipped || 0} · 失败 ${job.failed || 0}${job.error ? ` · ${escapeHtml(job.error)}` : ''}</p>
+    ${progress}
+    <details class="task-scrape-details"><summary>查看每首歌曲的标签变更（${results.length} 首）</summary><div class="task-scrape-songs">${songs || '<p class="hint">暂无歌曲结果，任务仍在处理中。</p>'}</div></details>
+  </article>`
+}
+function renderScraperTasks(jobs) {
+  const container = $('#task-scrape-list')
+  if (!container) return
+  const filtered = jobs.filter(job => currentSub === 'all' || taskScrapeCategory(job) === currentSub)
+  const summary = $('#task-scrape-summary')
+  if (summary) {
+    const counts = { active: 0, done: 0, failed: 0 }
+    for (const job of filtered) counts[taskScrapeCategory(job)]++
+    summary.textContent = `${filtered.length} 个任务 · 处理中 ${counts.active} · 完成 ${counts.done} · 失败 ${counts.failed}`
+  }
+  const html = filtered.length
+    ? `<div class="task-card-list">${filtered.map(taskScrapeCardHtml).join('')}</div>`
+    : '<div class="tasks-empty"><h3>还没有音乐刮削任务</h3><p>在「音乐刮削」选择目录或歌曲后，可以在这里查看历史记录和每首歌的标签变更。</p></div>'
+  if (container.taskHtml === html) return
+  container.taskHtml = html
+  container.innerHTML = html
+}
+$('#task-scrape-refresh')?.addEventListener('click', () => { void globalTasksTick() })
 
 async function act(url, method, okMsg, refresh = globalTasksTick) {
   try { await fetchJSON(url, { method }); toast(okMsg); refresh() }

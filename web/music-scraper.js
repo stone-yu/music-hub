@@ -672,6 +672,12 @@
         matched.textContent = `匹配：${[item.matched.platform, item.matched.name, item.matched.singer].filter(Boolean).join(' · ')}${item.matched.album ? ` · ${item.matched.album}` : ''}`
         card.append(matched)
       }
+      if (Array.isArray(item.changes) && item.changes.length) {
+        const changes = document.createElement('p')
+        changes.className = 'scraper-result-meta'
+        changes.textContent = `标签变更：${item.changes.map(change => `${fieldLabels([change.field])} ${change.before ?? '—'} → ${change.after ?? '—'}`).join('；')}`
+        card.append(changes)
+      }
       if (item.applied?.length) {
         const applied = document.createElement('p')
         applied.className = 'scraper-result-meta'

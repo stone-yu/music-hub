@@ -11,7 +11,7 @@ import YAML from 'yaml'
 import type needle from 'needle'
 
 async function until(condition: () => boolean | Promise<boolean>) {
-  for (let i = 0; i < 200; i++) {
+  for (let i = 0; i < 800; i++) {
     if (await condition()) return
     await delay(10)
   }

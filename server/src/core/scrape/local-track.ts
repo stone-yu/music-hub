@@ -1126,6 +1126,11 @@ export class LocalTrackService {
           if (actual !== expected) throw error('preserve')
         }
         if (cover && !stagedSummary.hasArtwork) throw error('preserve')
+        if (native) {
+          const stagedNative = mp3Native(stagedFd, tags)
+          if (!cover && stagedNative.pictures !== native.pictures) throw error('preserve')
+          if (cover && stagedNative.pictures < 1) throw error('preserve')
+        }
         summary = stagedSummary
       } else {
         summary = verifiedStage(source, staged, tags, assignments, artwork)

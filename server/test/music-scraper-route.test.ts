@@ -50,6 +50,10 @@ test('music scraper routes browse, create and poll a batch job', async (t) => {
       calls.push({ method: 'updateFile', value: body })
       return { title: 'Edited title', fingerprint: 'b'.repeat(64) }
     },
+    listJobs() {
+      calls.push({ method: 'listJobs', value: 100 })
+      return [job]
+    },
   }
   const app = Fastify()
   t.after(() => app.close())
@@ -89,7 +93,11 @@ test('music scraper routes browse, create and poll a batch job', async (t) => {
   })
   assert.equal(edited.statusCode, 200)
   assert.equal(edited.json().title, 'Edited title')
-  assert.deepEqual(calls.map(call => call.method), ['browse', 'createJob', 'getJob', 'getJob', 'fileInfo', 'fileCover', 'updateFile'])
+  const listed = await app.inject({ url: '/api/v1/music-scraper/jobs' })
+  assert.equal(listed.statusCode, 200)
+  assert.equal(listed.json().jobs.length, 1)
+  assert.equal(listed.json().jobs[0].id, job.id)
+  assert.deepEqual(calls.map(call => call.method), ['browse', 'createJob', 'getJob', 'getJob', 'fileInfo', 'fileCover', 'updateFile', 'listJobs'])
 })
 
 test('music scraper routes surface validation errors and reject invalid service IDs', async (t) => {

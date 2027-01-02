@@ -11,7 +11,7 @@
   <link rel="stylesheet" href="/now-playing.css?v=1" />
   <link rel="stylesheet" href="/home-search.css?v=5" />
   <link rel="stylesheet" href="/speaker-log.css?v=3" />
-  <link rel="stylesheet" href="/music-scraper.css?v=3" />
+  <link rel="stylesheet" href="/music-scraper.css?v=4" />
 </head>
 <body>
   <aside class="sidebar" id="sidebar"><div class="sidebar-branding"><div class="island-mark" aria-hidden="true"><svg viewBox="0 0 28 20" fill="currentColor"><path d="M2 15c1-5 7-11 10-11 4 0 5 4 8 4 3 0 6 4 6 7 0 1-1 1-2 1H4c-1 0-2 0-2-1z"/><path d="M7 14q3-3 7-1t7 0" fill="none" stroke="var(--ink)" stroke-width="1.2" stroke-linecap="round"/></svg></div><strong>MusicHub</strong></div><nav class="section-switcher" aria-label="主分类">
@@ -380,6 +380,13 @@
     <section id="view-tasks" class="view">
       <div class="page-head"><span id="tasks-summary" role="status"></span></div>
       <div id="tasks-list"><div class="empty">正在加载任务…</div></div>
+      <section class="task-scrape-section" aria-labelledby="task-scrape-title">
+        <div class="task-scrape-head">
+          <div><h2 id="task-scrape-title">音乐刮削任务</h2><span id="task-scrape-summary" class="hint" role="status"></span></div>
+          <button type="button" id="task-scrape-refresh" class="back-btn">刷新</button>
+        </div>
+        <div id="task-scrape-list"><div class="empty">正在加载刮削任务…</div></div>
+      </section>
     </section>
     </div><!-- /.main-inner -->
   </main>
@@ -558,8 +565,8 @@
     </details>
     </div>
   </dialog>
-  <script src="/music-scraper.js?v=3"></script>
-  <script src="/app.js?v=studio-31"></script>
+  <script src="/music-scraper.js?v=4"></script>
+  <script src="/app.js?v=studio-32"></script>
   <script src="/home-search.js?v=5"></script>
   <script src="/speaker-log.js?v=4"></script>
   <script src="/track-info.js?v=8"></script>

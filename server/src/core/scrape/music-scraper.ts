@@ -50,12 +50,18 @@ export interface MusicScraperDependencies {
   prepareCover: (source: unknown) => Promise<PreparedCover>
   musicRoot: string
   onUpdated?: (updated: number) => void
+  jobStore?: ScraperJobStore
   concurrency?: number
   maxFiles?: number
 }
 
 export type ScraperJobStatus = 'running' | 'done' | 'failed'
 export type ScraperResultStatus = 'updated' | 'skipped' | 'failed'
+export interface ScraperChange {
+  field: string
+  before: string | null
+  after: string | null
+}
 export interface ScraperResult {
   order: number
   path: string
@@ -63,6 +69,7 @@ export interface ScraperResult {
   status: ScraperResultStatus
   applied: string[]
   missing: string[]
+  changes: ScraperChange[]
   title?: string
   matched?: { platform: string; name: string; singer: string; album?: string }
   error?: string
@@ -96,6 +103,11 @@ export interface ScraperJobView {
   createdAt: number
   finishedAt?: number
   error?: string
+}
+export interface ScraperJobStore {
+  save(job: ScraperJobView): void
+  get(id: string): ScraperJobView | undefined
+  list(limit?: number): ScraperJobView[]
 }
 
 function isAudioFileName(value: string): boolean {
@@ -322,6 +334,9 @@ export function createMusicScraperService(deps: MusicScraperDependencies) {
   const jobs = new Map<string, InternalJob>()
   const concurrency = Math.max(1, Math.min(4, deps.concurrency ?? 2))
   const maxFiles = deps.maxFiles ?? 2000
+  const persist = (job: InternalJob): void => {
+    try { deps.jobStore?.save(jobView(job)) } catch { /* history persistence must not fail scraping */ }
+  }
 
   function mappings(): Mapping[] {
     return [...deps.getMappings().mappings]
@@ -392,7 +407,10 @@ export function createMusicScraperService(deps: MusicScraperDependencies) {
   ): Promise<ScraperResult> {
     const fileName = path.posix.basename(relative)
     const remotePath = remotePathFor(mapping.remoteDir, relative)
-    const base = { order, path: relative, fileName, applied: [] as string[], missing: [] as string[] }
+    const base = {
+      order, path: relative, fileName, applied: [] as string[], missing: [] as string[],
+      changes: [] as ScraperChange[],
+    }
     let info: LocalTrackMetadata
     try {
       await ensureInsideRoot(mapping.localDir, relative, 'file')
@@ -428,6 +446,14 @@ export function createMusicScraperService(deps: MusicScraperDependencies) {
       if (!writable.has(field)) { missing.push(field); continue }
       tags[field] = value
       applied.push(field)
+      const previous = (info as unknown as Record<string, unknown>)[field]
+      if (String(previous ?? '') !== String(value)) {
+        base.changes.push({
+          field,
+          before: previous === null || previous === undefined || previous === '' ? null : String(previous),
+          after: String(value),
+        })
+      }
     }
     let cover: { mimeType: 'image/jpeg'; base64: string } | undefined
     if (selected.has('cover')) {
@@ -440,6 +466,7 @@ export function createMusicScraperService(deps: MusicScraperDependencies) {
           if (prepared.status === 200 && 'jpeg' in prepared) {
             cover = { mimeType: 'image/jpeg', base64: prepared.jpeg.toString('base64') }
             applied.push('cover')
+            base.changes.push({ field: 'cover', before: info.hasArtwork ? '已有封面' : null, after: '已更新封面' })
           } else missing.push('cover')
         } catch { missing.push('cover') }
       }
@@ -453,6 +480,14 @@ export function createMusicScraperService(deps: MusicScraperDependencies) {
           if (result.lyrics && writable.has('lyrics')) {
             tags.lyrics = result.lyrics
             applied.push('lyrics')
+            const previous = typeof info.lyrics === 'string' ? info.lyrics : ''
+            if (previous !== result.lyrics) {
+              base.changes.push({
+                field: 'lyrics',
+                before: previous ? `已有歌词（${previous.length} 字）` : null,
+                after: `已写入歌词（${result.lyrics.length} 字）`,
+              })
+            }
           } else missing.push('lyrics')
         } catch { missing.push('lyrics') }
       }
@@ -476,7 +511,7 @@ export function createMusicScraperService(deps: MusicScraperDependencies) {
         ...(updated.title ? { title: updated.title } : {}),
       }
     } catch (error) {
-      return { ...base, status: 'failed', applied: [], missing, matched, error: errorMessage(error) }
+      return { ...base, changes: [], status: 'failed', applied: [], missing, matched, error: errorMessage(error) }
     }
   }
 
@@ -494,6 +529,7 @@ export function createMusicScraperService(deps: MusicScraperDependencies) {
       const expanded = await expandSelection(mapping, files, directories)
       if (!expanded.length) throw new MusicScraperError(400, '没有选中可刮削的音频文件')
       job.total = expanded.length
+      persist(job)
       let cursor = 0
       const worker = async () => {
         for (;;) {
@@ -505,16 +541,19 @@ export function createMusicScraperService(deps: MusicScraperDependencies) {
           else if (result.status === 'skipped') job.skipped++
           else job.failed++
           job.results.push(result)
+          persist(job)
         }
       }
       await Promise.all(Array.from({ length: Math.min(concurrency, expanded.length) }, () => worker()))
       job.status = 'done'
       job.finishedAt = Date.now()
+      persist(job)
       if (job.updated > 0) deps.onUpdated?.(job.updated)
     } catch (error) {
       job.status = 'failed'
       job.error = errorMessage(error)
       job.finishedAt = Date.now()
+      persist(job)
     }
   }
 
@@ -639,6 +678,7 @@ export function createMusicScraperService(deps: MusicScraperDependencies) {
       }
       pruneJobs()
       jobs.set(job.id, job)
+      persist(job)
       void runJob(job, mapping, files, directories)
       return jobView(job)
     },
@@ -646,7 +686,17 @@ export function createMusicScraperService(deps: MusicScraperDependencies) {
     getJob(id: unknown): ScraperJobView | undefined {
       if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/u.test(id)) throw new MusicScraperError(400, '任务 ID 无效')
       const job = jobs.get(id)
-      return job ? jobView(job) : undefined
+      if (job) return jobView(job)
+      return deps.jobStore?.get(id)
+    },
+
+    listJobs(limit = 100): ScraperJobView[] {
+      const max = Math.max(1, Math.min(200, limit))
+      if (deps.jobStore) return deps.jobStore.list(max)
+      return [...jobs.values()]
+        .sort((a, b) => b.createdAt - a.createdAt)
+        .slice(0, max)
+        .map(jobView)
     },
   }
 }

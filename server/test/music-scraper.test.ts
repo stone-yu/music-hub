@@ -165,6 +165,85 @@ test('music scraper lets current song info be manually edited and saved', async 
   }), /只能查看音频文件/)
 })
 
+test('music scraper records changed tags and keeps missing values untouched', async (t) => {
+  const f = fixture()
+  t.after(f.cleanup)
+  const { deps, updates } = fakeDeps(f.root, f.library)
+  const original = await deps.localTracks.readByPath({ path: '/music/Artist/Album/song.mp3' })
+  const service = createMusicScraperService({
+    ...deps,
+    localTracks: {
+      async readByPath() {
+        return { ...original, title: '夜曲', artist: '周杰伦', album: '旧专辑', genre: '原有流派', lyrics: '原有歌词', hasArtwork: true }
+      },
+      async updateByPath(body: Record<string, unknown>) {
+        updates.push(body)
+        return { ...original, ...(body.tags as Record<string, unknown> | undefined ?? {}) }
+      },
+    },
+    createCandidateLookup: () => ({
+      async search() {
+        return { results: [{ platform: 'kw', ok: true, list: [{
+          name: '夜曲', singer: '周杰伦', albumName: '十一月的萧邦',
+        }] }] }
+      },
+      takeCoverUrl() { return undefined },
+      async lyrics() { return {} },
+    }),
+  } as never)
+  const created = service.createJob({
+    root: '/music',
+    files: ['Artist/Album/song.mp3'],
+    fields: ['cover', 'lyrics', 'album', 'artist', 'title', 'genre'],
+  })
+  const job = await waitForJob(service, created.id)
+  assert.equal(job.status, 'done')
+  assert.equal(job.updated, 1)
+  const result = job.results[0]!
+  assert.deepEqual(result.changes, [{ field: 'album', before: '旧专辑', after: '十一月的萧邦' }])
+  assert.ok(result.missing.includes('cover'))
+  assert.ok(result.missing.includes('lyrics'))
+  assert.ok(result.missing.includes('genre'))
+  const update = updates[0] as { tags?: Record<string, unknown>; cover?: unknown; path: string }
+  assert.equal(update.path, '/music/Artist/Album/song.mp3')
+  assert.equal(update.tags?.album, '十一月的萧邦')
+  assert.equal(update.tags?.title, '夜曲')
+  assert.equal(update.tags?.genre, undefined)
+  assert.equal(update.tags?.lyrics, undefined)
+  assert.equal(update.cover, undefined)
+})
+
+test('music scraper persists job history for the Task Center', async (t) => {
+  const f = fixture()
+  t.after(f.cleanup)
+  const { deps } = fakeDeps(f.root, f.library)
+  const saved = new Map<string, ReturnType<typeof structuredClone>>()
+  const jobStore = {
+    save(job: { id: string }) { saved.set(job.id, structuredClone(job)) },
+    get(id: string) { return saved.get(id) },
+    list(limit = 100) {
+      return [...saved.values()].sort((a, b) => b.createdAt - a.createdAt).slice(0, limit)
+    },
+  }
+  const service = createMusicScraperService({ ...deps, jobStore } as never)
+  const created = service.createJob({
+    root: '/music',
+    files: ['Artist/Album/song.mp3'],
+    fields: ['title', 'album', 'cover'],
+  })
+  const job = await waitForJob(service, created.id)
+  const stored = saved.get(created.id)!
+  assert.equal(stored.status, 'done')
+  assert.equal(stored.results[0].status, 'updated')
+  assert.ok(Array.isArray(stored.results[0].changes))
+  assert.equal(service.listJobs()[0]?.id, created.id)
+
+  const reloaded = createMusicScraperService({ ...deps, jobStore } as never)
+  assert.equal(reloaded.getJob(created.id)?.updated, 1)
+  assert.equal(reloaded.listJobs(10)[0]?.id, created.id)
+  assert.equal(job.id, created.id)
+})
+
 test('music scraper auto-matches candidates and writes selected fields, cover and lyrics', async (t) => {
   const f = fixture()
   t.after(f.cleanup)

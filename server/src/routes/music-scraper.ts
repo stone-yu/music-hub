@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { MUSIC_DIR } from '../core/config.js'
 import { library } from '../core/library/cache.js'
+import { musicScrapeJobStore } from '../core/db/music-scrape-jobs.js'
 import { navidromeClient } from '../core/navidrome/client.js'
 import { createTrackCandidateLookup } from '../core/search/candidates.js'
 import { getLocalTrackMappings, localTrackService } from '../core/scrape/local-track-service.js'
@@ -43,7 +44,9 @@ export async function musicScraperRoutes(app: FastifyInstance, options: MusicScr
     prepareCover: prepareTrackArtwork,
     musicRoot: MUSIC_DIR,
     onUpdated: () => scheduleScan(),
+    jobStore: options.service ? undefined : musicScrapeJobStore,
   })
+  if (!options.service) musicScrapeJobStore.markInterrupted()
 
   const allowBrowser = (req: FastifyRequest, reply: FastifyReply): boolean => {
     reply.header('Cache-Control', 'no-store')
@@ -99,6 +102,15 @@ export async function musicScraperRoutes(app: FastifyInstance, options: MusicScr
     try {
       const cover = await service.fileCover(req.query ?? {})
       return reply.type(cover.mimeType).header('X-Content-Type-Options', 'nosniff').send(cover.bytes)
+    } catch (error) {
+      return sendError(reply, error)
+    }
+  })
+
+  app.get('/api/v1/music-scraper/jobs', async (req, reply) => {
+    if (!allowBrowser(req, reply)) return
+    try {
+      return { jobs: service.listJobs(100) }
     } catch (error) {
       return sendError(reply, error)
     }
